@@ -39,6 +39,8 @@ func subsonicRespond(c *gin.Context, response SubsonicResponse) {
 				httpStatus = http.StatusBadRequest
 			case 40, 41, 42, 43, 44: // Auth errors
 				httpStatus = http.StatusUnauthorized
+			case 50: // Forbidden operation
+				httpStatus = http.StatusForbidden
 			case 70: // Data not found
 				httpStatus = http.StatusNotFound
 			}
@@ -83,6 +85,8 @@ func subsonicRespond(c *gin.Context, response SubsonicResponse) {
 			bodyMap["album"] = body
 		case *SubsonicScanStatus:
 			bodyMap["scanStatus"] = body
+		case *SubsonicUserDetails:
+			bodyMap["user"] = body
 		case *SubsonicUsers:
 			bodyMap["users"] = body
 		case *SubsonicConfigurations:

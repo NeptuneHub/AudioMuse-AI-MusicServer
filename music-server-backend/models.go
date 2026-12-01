@@ -317,6 +317,23 @@ type SubsonicUser struct {
 	SettingsRole bool     `xml:"settingsRole,attr" json:"settingsRole"`
 }
 
+type SubsonicUserDetails struct {
+	XMLName xml.Name `xml:"user" json:"-"`
+	SubsonicUser
+	ScrobblingEnabled   bool  `xml:"scrobblingEnabled,attr" json:"scrobblingEnabled"`
+	DownloadRole        bool  `xml:"downloadRole,attr" json:"downloadRole"`
+	UploadRole          bool  `xml:"uploadRole,attr" json:"uploadRole"`
+	PlaylistRole        bool  `xml:"playlistRole,attr" json:"playlistRole"`
+	CoverArtRole        bool  `xml:"coverArtRole,attr" json:"coverArtRole"`
+	CommentRole         bool  `xml:"commentRole,attr" json:"commentRole"`
+	PodcastRole         bool  `xml:"podcastRole,attr" json:"podcastRole"`
+	StreamRole          bool  `xml:"streamRole,attr" json:"streamRole"`
+	JukeboxRole         bool  `xml:"jukeboxRole,attr" json:"jukeboxRole"`
+	ShareRole           bool  `xml:"shareRole,attr" json:"shareRole"`
+	VideoConversionRole bool  `xml:"videoConversionRole,attr" json:"videoConversionRole"`
+	Folders             []int `xml:"folder" json:"folder"`
+}
+
 type SubsonicConfigurations struct {
 	XMLName        xml.Name                `xml:"configurations" json:"-"`
 	Configurations []SubsonicConfiguration `xml:"configuration" json:"configuration"`

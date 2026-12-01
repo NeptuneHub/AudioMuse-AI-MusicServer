@@ -12,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const subsonicMusicFolderID = 1
+
 // subsonicGetMusicFolders returns the list of music folders (libraries)
 // In AudioMuse-AI, we'll return a single default music folder since we manage paths differently
 func subsonicGetMusicFolders(c *gin.Context) {
@@ -21,7 +23,7 @@ func subsonicGetMusicFolders(c *gin.Context) {
 	// Clients expect at least one music folder to be present
 	folders := []SubsonicMusicFolder{
 		{
-			ID:   1,
+			ID:   subsonicMusicFolderID,
 			Name: "Music Library",
 		},
 	}

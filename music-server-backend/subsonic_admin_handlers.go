@@ -255,6 +255,58 @@ func subsonicSetConfiguration(c *gin.Context) {
 	subsonicGetConfiguration(c)
 }
 
+func subsonicGetUser(c *gin.Context) {
+	username := c.Query("username")
+	if username == "" {
+		subsonicRespond(c, newSubsonicErrorResponse(10, "Parameter 'username' is required."))
+		return
+	}
+
+	requester := c.MustGet("user").(User)
+	var target User
+	err := db.QueryRowContext(c.Request.Context(), "SELECT username, is_admin FROM users WHERE id = ?", requester.ID).
+		Scan(&target.Username, &target.IsAdmin)
+	switch {
+	case err == sql.ErrNoRows:
+		subsonicRespond(c, newSubsonicErrorResponse(40, subsonicAuthErrorMsg))
+		return
+	case err != nil:
+		subsonicRespond(c, newSubsonicErrorResponse(0, "DB error fetching user."))
+		return
+	}
+
+	if username != target.Username {
+		if !target.IsAdmin {
+			subsonicRespond(c, newSubsonicErrorResponse(50, "Admin rights required to look up another user."))
+			return
+		}
+		err := db.QueryRowContext(c.Request.Context(), "SELECT username, is_admin FROM users WHERE username = ?", username).
+			Scan(&target.Username, &target.IsAdmin)
+		switch {
+		case err == sql.ErrNoRows:
+			subsonicRespond(c, newSubsonicErrorResponse(70, "User not found."))
+			return
+		case err != nil:
+			subsonicRespond(c, newSubsonicErrorResponse(0, "DB error fetching user."))
+			return
+		}
+	}
+
+	subsonicRespond(c, newSubsonicResponse(&SubsonicUserDetails{
+		SubsonicUser: SubsonicUser{
+			Username:     target.Username,
+			AdminRole:    target.IsAdmin,
+			SettingsRole: true,
+		},
+		ScrobblingEnabled: true,
+		DownloadRole:      true,
+		PlaylistRole:      true,
+		CoverArtRole:      true,
+		StreamRole:        true,
+		Folders:           []int{subsonicMusicFolderID},
+	}))
+}
+
 func subsonicGetUsers(c *gin.Context) {
 	user := c.MustGet("user").(User)
 	if !user.IsAdmin {

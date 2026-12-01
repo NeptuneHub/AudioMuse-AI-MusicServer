@@ -207,6 +207,7 @@ func main() {
 		subsonicCompatibilityHandler(subsonic, "POST", "/addLibraryPath", subsonicAddLibraryPath)
 		subsonicCompatibilityHandler(subsonic, "POST", "/updateLibraryPath", subsonicUpdateLibraryPath)
 		subsonicCompatibilityHandler(subsonic, "POST", "/deleteLibraryPath", subsonicDeleteLibraryPath)
+		subsonicCompatibilityHandler(subsonic, "GET", "/getUser", subsonicGetUser)
 		subsonicCompatibilityHandler(subsonic, "GET", "/getUsers", subsonicGetUsers)
 		subsonicCompatibilityHandler(subsonic, "GET", "/createUser", subsonicCreateUser)
 		subsonicCompatibilityHandler(subsonic, "GET", "/updateUser", subsonicUpdateUser)
