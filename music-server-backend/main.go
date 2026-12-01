@@ -262,6 +262,11 @@ func main() {
 		v1.GET("/most-played", AuthMiddleware(), getMostPlayed)
 		v1.GET("/recently-played", AuthMiddleware(), getRecentlyPlayed)
 		v1.GET("/debug/songs", AuthMiddleware(), debugSongsHandler)
+		smartFade := v1.Group("/smart-fade", AuthMiddleware())
+		smartFade.GET("", smartFadeAvailability)
+		smartFade.POST("/order", smartFadeOrder)
+		smartFade.GET("/transition", smartFadeTransition)
+		smartFade.GET("/audio/:id", smartFadeAudio)
 	}
 
 	// Admin-protected cleaning endpoint that proxies to AudioMuse-AI

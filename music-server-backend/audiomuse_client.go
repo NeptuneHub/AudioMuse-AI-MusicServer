@@ -198,7 +198,8 @@ func (cl *AudioMuseClient) Post(ctx context.Context, path string, body io.Reader
 // This is a full pass-through proxy that copies Content-Type and Accept headers from the
 // incoming request. On 401 from AudioMuse-AI, writes HTTP 503 with an error message and
 // returns immediately (never proxies the 401 to the frontend).
-func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string) {
+// When response headers are requested, successful responses are streamed with those headers.
+func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string, responseHeaders ...string) {
 	baseURL, err := cl.baseURL()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -234,6 +235,19 @@ func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string) {
 		return
 	}
 	defer resp.Body.Close()
+
+	if len(responseHeaders) > 0 && resp.StatusCode == http.StatusOK {
+		c.Header("Content-Type", resp.Header.Get("Content-Type"))
+		for _, name := range responseHeaders {
+			if value := resp.Header.Get(name); value != "" {
+				c.Header(name, value)
+			}
+		}
+		if _, err := io.Copy(c.Writer, resp.Body); err != nil {
+			log.Printf("Error streaming AudioMuse-AI response: %v", err)
+		}
+		return
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

@@ -1,12 +1,19 @@
 // Suggested path: music-server-frontend/src/components/AudioPlayer.jsx
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useImperativeHandle, forwardRef } from 'react';
 import { API_BASE, apiFetch } from '../api';
 import WaveSurfer from 'wavesurfer.js';
 import Hover from 'wavesurfer.js/dist/plugins/hover.esm.js';
 import Hls from 'hls.js';
 import './AudioPlayer.css';
 import { getAuthToken } from '../utils/tokenUtils.js';
-function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevious, hasQueue, onToggleQueueView, queueCount = 0, playMode = 'sequential', onTogglePlayMode }) {
+import { createSmartFadePlayer } from '../playback/smartFade';
+
+const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
+    song, onEnded, credentials, onPlayNext, onPlayPrevious, hasQueue, onToggleQueueView,
+    queueCount = 0, playMode = 'sequential', onTogglePlayMode, onPlayingChange,
+    smartFadeAvailable, playbackStyle, onPlaybackStyleChange, smartFadeTrack, smartFadeNext,
+    smartFadeMessage, onSmartFadeAdvance, onSmartFadeError,
+}, controlsRef) {
     const [audioSrc, setAudioSrc] = useState(null);
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState(false);
@@ -29,9 +36,142 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
     const seekDebounceRef = useRef(null);
     const isSeekingViaWaveformRef = useRef(false);
 
-    // Effect for fetching audio data and scrobbling
+    const smartAudioContext = useRef(null);
+    const smartPlayer = useRef(null);
+    const smartSnapshot = useRef({ position: 0, playing: false });
+    const smartSongId = useRef(null);
+    const initialSmart = useRef(null);
+    const resumeNormal = useRef(null);
+    const playerCallbacks = useRef({ onSmartFadeAdvance, onSmartFadeError, onEnded });
+    const isSmartFadeActive = Boolean(smartFadeTrack);
+
     useEffect(() => {
+        playerCallbacks.current = { onSmartFadeAdvance, onSmartFadeError, onEnded };
+    }, [onSmartFadeAdvance, onSmartFadeError, onEnded]);
+
+    const changePlaybackStyle = event => {
+        const mode = event.target.value;
+        if (mode === 'smart') {
+            const Context = window.AudioContext || window.webkitAudioContext;
+            if (!Context) {
+                onSmartFadeError(new Error('This browser does not support SmartFade playback.'));
+                return;
+            }
+            try {
+                if (!smartAudioContext.current) smartAudioContext.current = new Context();
+                smartAudioContext.current.resume().catch(() => {});
+            } catch (error) {
+                onSmartFadeError(error);
+                return;
+            }
+        }
+        onPlaybackStyleChange(mode);
+    };
+
+    useEffect(() => {
+        const audio = audioRef.current;
+        if (!isSmartFadeActive || !smartAudioContext.current || !audio) return;
+        initialSmart.current = {
+            songId: previousSongIdRef.current,
+            position: audio.currentTime,
+            playing: audio.readyState === 0 || !audio.paused,
+        };
+        audio.pause();
+        hlsRef.current?.destroy();
+        hlsRef.current = null;
+        setAudioSrc(null);
+        setError(false);
+        const player = createSmartFadePlayer(smartAudioContext.current, {
+            onUpdate: update => {
+                smartSnapshot.current = update;
+                setIsPlaying(update.playing);
+                setIsLoading(update.loading);
+                setCurrentTime(update.position);
+                if (update.duration > 0) setDuration(update.duration);
+            },
+            onAdvance: entry => {
+                smartSongId.current = entry.song.id;
+                playerCallbacks.current.onSmartFadeAdvance(entry);
+            },
+            onEnded: () => {
+                setIsPlaying(false);
+                playerCallbacks.current.onEnded();
+            },
+            onError: error => playerCallbacks.current.onSmartFadeError(error),
+        });
+        smartPlayer.current = player;
+        return () => {
+            resumeNormal.current = { songId: smartSongId.current, ...smartSnapshot.current };
+            smartPlayer.current = null;
+            player.dispose();
+        };
+    }, [isSmartFadeActive]);
+
+    useEffect(() => {
+        if (!smartFadeTrack || !smartPlayer.current) return;
+        const initial = initialSmart.current?.songId === smartFadeTrack.song.id ? initialSmart.current : null;
+        initialSmart.current = null;
+        const fromMap = window._mapAddedSong;
+        if (fromMap) window._mapAddedSong = false;
+        smartSongId.current = smartFadeTrack.song.id;
+        setDuration(smartFadeTrack.cue?.duration_seconds || smartFadeTrack.song.duration || 0);
+        smartPlayer.current.load(smartFadeTrack, smartFadeNext, initial?.position, initial?.playing ?? !fromMap);
+    }, [smartFadeTrack, smartFadeNext]);
+
+    useEffect(() => () => {
+        smartAudioContext.current?.close().catch(() => {});
+    }, []);
+
+    useEffect(() => { onPlayingChange(isPlaying); }, [isPlaying, onPlayingChange]);
+
+    useEffect(() => {
+        if (song?.id && credentials) apiFetch(`/rest/scrobble.view?id=${encodeURIComponent(song.id)}`).catch(() => {});
+    }, [song?.id, credentials]);
+
+    const seek = useCallback(second => {
+        if (smartPlayer.current) smartPlayer.current.seek(second);
+        else if (audioRef.current) audioRef.current.currentTime = second;
+    }, []);
+
+    const play = useCallback(() => {
+        if (smartPlayer.current) smartPlayer.current.play();
+        else audioRef.current?.play().catch(error => console.error('Playback error:', error));
+    }, []);
+
+    const pause = useCallback(() => {
+        if (smartPlayer.current) smartPlayer.current.pause();
+        else audioRef.current?.pause();
+    }, []);
+
+    const togglePlayback = useCallback(() => {
+        const playing = smartPlayer.current ? smartSnapshot.current.playing : !audioRef.current?.paused;
+        if (playing) pause();
+        else play();
+    }, [play, pause]);
+
+    useImperativeHandle(controlsRef, () => ({
+        toggle: togglePlayback,
+        adjustVolume(delta) { setVolume(value => Math.min(1, Math.max(0, value + delta))); },
+    }), [togglePlayback]);
+
+    const restoreNormalPosition = useCallback(() => {
+        const audio = audioRef.current;
+        const restore = resumeNormal.current;
+        if (audio?.readyState > 0 && Number.isFinite(restore?.position) && restore.songId === song?.id) {
+            audio.currentTime = Math.min(restore.position, Number.isFinite(audio.duration) ? audio.duration : restore.position);
+            restore.position = null;
+        }
+    }, [song?.id]);
+
+    // Effect for fetching normal playback audio
+    useEffect(() => {
+        if (isSmartFadeActive) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        if (resumeNormal.current?.songId !== song?.id) resumeNormal.current = null;
         if (!song) {
+            audioRef.current?.pause();
+            setIsPlaying(false);
             setAudioSrc(null);
             setError(false);
             setIsLoading(false);
@@ -90,15 +230,6 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
 
         const fetchAndSetAudio = async () => {
             try {
-                // Scrobble the song play (fire and forget)
-                if (credentials) {
-                    try {
-                        apiFetch(`/rest/scrobble.view?id=${encodeURIComponent(song.id)}`).catch(() => {});
-                    } catch (e) {
-                        console.error("Failed to scrobble song:", e);
-                    }
-                }
-
                 // Get JWT token from localStorage
                 const token = getAuthToken();
                 if (!token) {
@@ -111,7 +242,8 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                     const settingsResponse = await fetch(`${API_BASE}/api/v1/user/settings/transcoding`, {
                         headers: {
                             'Authorization': `Bearer ${token}`
-                        }
+                        },
+                        signal
                     });
                     if (settingsResponse.ok) {
                         transcodingSettings = await settingsResponse.json();
@@ -120,6 +252,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                     console.warn('Could not fetch transcoding settings:', e);
                 }
 
+                if (signal.aborted) return;
                 console.log('🎵 Transcoding settings:', transcodingSettings);
 
                 // Use HLS if transcoding is enabled
@@ -184,6 +317,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                         hls.attachMedia(audio);
 
                         hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                            if (signal.aborted) return;
                             console.log('📺 HLS manifest parsed, ready to play');
                             console.log('📺 Checking isMapSong flag:', isMapSongRef.current);
                             setError(false);
@@ -200,12 +334,15 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                             if (audioRef.current) {
                                 console.log('📺 Auto-playing HLS stream');
                                 setTimeout(() => {
-                                    audioRef.current?.play().catch(e => console.error('📺 Auto-play failed:', e));
+                                    const autoPlay = resumeNormal.current?.playing ?? true;
+                                    restoreNormalPosition();
+                                    if (!signal.aborted && autoPlay) play();
                                 }, 100);
                             }
                         });
 
                         hls.on(Hls.Events.ERROR, (event, data) => {
+                            if (signal.aborted) return;
                             console.error('📺 HLS error:', data);
                             if (data.fatal) {
                                 switch (data.type) {
@@ -261,6 +398,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                             console.log('⏱️ Fetching duration from stream headers...');
                             const response = await fetch(streamUrl, { 
                                 method: 'GET',
+                                signal,
                                 headers: {
                                     'Authorization': `Bearer ${token}`,
                                     'Range': 'bytes=0-0' // Request only 1 byte to get headers quickly
@@ -287,6 +425,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                         }
                     }
                     
+                    if (signal.aborted) return;
                     console.log('🎵 Setting direct stream URL for immediate playback:', song.title);
                     
                     // Set URL directly - browser will handle progressive streaming natively!
@@ -296,6 +435,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                 }
                 
             } catch (err) {
+                if (signal.aborted) return;
                 console.error("Error setting up audio stream:", err);
                 setError(true);
                 setAudioSrc(null);
@@ -307,8 +447,9 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
 
         return () => {
             clearTimeout(timer);
+            controller.abort();
         };
-    }, [song, credentials]);
+    }, [song, isSmartFadeActive, play, restoreNormalPosition]);
 
     const setupMediaSession = useCallback(() => {
         if (song && 'mediaSession' in navigator) {
@@ -334,20 +475,18 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
             });
 
             // Basic playback controls
-            navigator.mediaSession.setActionHandler('play', () => audioRef.current?.play());
-            navigator.mediaSession.setActionHandler('pause', () => audioRef.current?.pause());
+            navigator.mediaSession.setActionHandler('play', play);
+            navigator.mediaSession.setActionHandler('pause', pause);
             navigator.mediaSession.setActionHandler('nexttrack', hasQueue ? onPlayNext : null);
             navigator.mediaSession.setActionHandler('previoustrack', hasQueue ? onPlayPrevious : null);
             
             // Timeline scrubbing for iOS lock screen (seekto enables the timeline slider)
             // Note: We don't set seekbackward/seekforward to preserve next/previous track buttons
             navigator.mediaSession.setActionHandler('seekto', (details) => {
-                if (audioRef.current && details.seekTime !== null && details.seekTime !== undefined) {
-                    audioRef.current.currentTime = details.seekTime;
-                }
+                if (Number.isFinite(details.seekTime)) seek(details.seekTime);
             });
         }
-    }, [song, credentials, hasQueue, onPlayNext, onPlayPrevious]);
+    }, [song, credentials, hasQueue, onPlayNext, onPlayPrevious, play, pause, seek]);
 
     useEffect(() => {
         setupMediaSession();
@@ -522,11 +661,8 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                 
                 // Debounce the seek - wait 500ms before actually seeking
                 seekDebounceRef.current = setTimeout(() => {
-                    if (audioRef.current) {
-                        console.log('🌊 Seeking audio to:', timeInSeconds);
-                        audioRef.current.currentTime = timeInSeconds;
-                        isSeekingViaWaveformRef.current = false;
-                    }
+                    seek(timeInSeconds);
+                    isSeekingViaWaveformRef.current = false;
                 }, 500);
             });
 
@@ -543,11 +679,8 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                 
                 // Debounce the seek - wait 500ms before actually seeking
                 seekDebounceRef.current = setTimeout(() => {
-                    if (audioRef.current) {
-                        console.log('🌊 Mobile seeking audio to:', timeInSeconds);
-                        audioRef.current.currentTime = timeInSeconds;
-                        isSeekingViaWaveformRef.current = false;
-                    }
+                    seek(timeInSeconds);
+                    isSeekingViaWaveformRef.current = false;
                 }, 500);
             });
 
@@ -609,7 +742,10 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
 
     
     useEffect(() => {
-        if (audioSrc && audioRef.current) {
+        if (!isSmartFadeActive && audioSrc && audioRef.current) {
+            const autoPlay = resumeNormal.current?.playing ?? true;
+            restoreNormalPosition();
+            if (!autoPlay) return;
             console.log('🎵 audioSrc changed, loading new audio');
             
             // Cancel any pending play promise before loading new audio
@@ -643,7 +779,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                     playPromiseRef.current = null;
                 });
         }
-    }, [audioSrc]);
+    }, [audioSrc, isSmartFadeActive, restoreNormalPosition]);
     
     // Separate effect to handle volume/mute changes without restarting playback
     useEffect(() => {
@@ -651,7 +787,22 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
             audioRef.current.volume = volume;
             audioRef.current.muted = isMuted;
         }
-    }, [volume, isMuted]);
+        smartPlayer.current?.setVolume(isMuted ? 0 : volume);
+    }, [volume, isMuted, isSmartFadeActive]);
+
+    useEffect(() => {
+        if (!isSmartFadeActive || !(duration > 0)) return;
+        if (!isSeekingViaWaveformRef.current) {
+            const progress = Math.min(1, currentTime / duration);
+            wavesurferRef.current?.seekTo(progress);
+            wavesurferMobileRef.current?.seekTo(progress);
+        }
+        try {
+            navigator.mediaSession?.setPositionState?.({
+                duration, playbackRate: 1, position: Math.min(currentTime, duration),
+            });
+        } catch (_) { /* Some browsers limit Media Session updates. */ }
+    }, [isSmartFadeActive, currentTime, duration]);
 
     return (
         <div className="fixed bottom-0 left-0 right-0 glass border-t border-dark-600 z-50 shadow-2xl">
@@ -716,14 +867,16 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                     <div className="flex items-center justify-center gap-0.5 sm:gap-2 flex-1">
                         <audio
                             ref={audioRef}
-                            src={audioSrc || ''}
+                            src={audioSrc || undefined}
                             preload="metadata"
                             onPlay={() => {
+                                if (smartPlayer.current) return;
                                 setupMediaSession();
                                 setIsPlaying(true);
                             }}
-                            onPause={() => setIsPlaying(false)}
+                            onPause={() => { if (!smartPlayer.current) setIsPlaying(false); }}
                             onEnded={() => {
+                                if (smartPlayer.current) return;
                                 console.log('🎵 Song ended, calling onEnded');
                                 setIsPlaying(false);
                                 onEnded();
@@ -739,6 +892,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                                 }
                             }}
                             onTimeUpdate={(e) => {
+                                if (smartPlayer.current) return;
                                 // Don't update time while user is dragging or seeking to avoid jitter
                                 if (!isDraggingRef.current && !seekingRef.current) {
                                     const time = e.target.currentTime;
@@ -782,6 +936,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                                 }
                             }}
                             onLoadedMetadata={(e) => {
+                                restoreNormalPosition();
                                 console.log('⏱️ onLoadedMetadata - duration:', e.target.duration, 'current duration state:', duration);
                                 // Only update if stream metadata has valid duration
                                 if (e.target.duration && !isNaN(e.target.duration) && e.target.duration !== Infinity && e.target.duration > 0) {
@@ -815,15 +970,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                                     
                                     {/* Play/Pause Button */}
                                     <button 
-                                        onClick={() => {
-                                            if (audioRef.current) {
-                                                if (audioRef.current.paused) {
-                                                    audioRef.current.play().catch(e => console.error("Playback error:", e));
-                                                } else {
-                                                    audioRef.current.pause();
-                                                }
-                                            }
-                                        }} 
+                                        onClick={togglePlayback}
                                         className="text-white hover:text-accent-400 p-1.5 sm:p-2 rounded-full hover:bg-dark-700 transition-all group" 
                                         title={isPlaying ? "Pause" : "Play"}
                                     >
@@ -917,8 +1064,19 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
 
                     {/* Right Controls Group - Play Mode & Queue Buttons - Compact on mobile */}
                     <div className="flex-shrink-0 flex items-center gap-0.5 sm:gap-2">
+                        {smartFadeAvailable && (
+                            <select
+                                aria-label="Playback mode"
+                                className="rounded bg-dark-800 px-1 py-1 text-[10px] text-gray-200 sm:px-2 sm:text-sm"
+                                value={playbackStyle}
+                                onChange={changePlaybackStyle}
+                            >
+                                <option value="normal">Normal</option>
+                                <option value="smart">SmartFade</option>
+                            </select>
+                        )}
                         {/* Play Mode Button */}
-                        <button 
+                        {playbackStyle !== 'smart' && <button
                             onClick={onTogglePlayMode}
                             className={`p-1 sm:p-2.5 rounded-lg transition-all ${
                                 playMode === 'sequential' ? 'text-gray-400 hover:text-white hover:bg-dark-700' :
@@ -940,7 +1098,7 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                                     <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd"></path>
                                 </svg>
                             )}
-                        </button>
+                        </button>}
 
                         {/* Queue Button with badge */}
                         <button 
@@ -961,8 +1119,11 @@ function CustomAudioPlayer({ song, onEnded, credentials, onPlayNext, onPlayPrevi
                     </div>
                 </div>
             </div>
+            {smartFadeMessage && (
+                <p role="status" className="px-2 pb-1 text-center text-xs text-gray-300">{smartFadeMessage}</p>
+            )}
         </div>
     );
-}
+});
 
 export default CustomAudioPlayer;

@@ -1,5 +1,5 @@
 // Suggested path: music-server-frontend/src/components/Dashboard.jsx
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { Songs, AddToPlaylistModal } from './MusicViews.jsx';
 import RadioPage from './RadioPage.jsx';
 import TextSongSearch from './TextSongSearch.jsx';
@@ -12,6 +12,7 @@ import PlayQueueView from './PlayQueueView.jsx';
 import { subsonicFetch, getRadioSeed } from '../api';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { getAuthToken } from '../utils/tokenUtils.js';
+import { orderSmartFadeQueue, smartFadeConfigured } from '../playback/smartFade';
 
 function Dashboard({ onLogout, isAdmin, credentials }) {
     // Initialize navigation from localStorage or default to artists
@@ -46,6 +47,13 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
     const [selectedSongForPlaylist, setSelectedSongForPlaylist] = useState(null);
     const [mixMessage, setMixMessage] = useState('');
     const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+    const [smartFadeAvailable, setSmartFadeAvailable] = useState(false);
+    const [playbackStyle, setPlaybackStyle] = useState('normal');
+    const [smartFadeOrder, setSmartFadeOrder] = useState(null);
+    const [smartFadeMessage, setSmartFadeMessage] = useState('');
+    const orderedQueue = useRef(null);
+    const orderRequest = useRef(null);
+    const playerRef = useRef(null);
     
     const currentView = useMemo(() => navigation[navigation.length - 1], [navigation]);
     const currentSong = useMemo(() => {
@@ -57,6 +65,7 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
     }, [playQueue, currentTrackIndex]);
 
     const fetchConfig = useCallback(async () => {
+        smartFadeConfigured().then(setSmartFadeAvailable).catch(() => setSmartFadeAvailable(false));
         try {
             const dataResponse = await subsonicFetch('getConfiguration.view', { f: 'json' });
             if (dataResponse && dataResponse.status === 'ok') {
@@ -81,28 +90,62 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         window.scrollTo(0, 0);
     }, []);
 
-    // Track audio playing state
+    const setPlaybackMode = useCallback(mode => {
+        setPlaybackStyle(mode);
+        setSmartFadeMessage('');
+        if (mode === 'smart') {
+            setPlayMode('sequential');
+            setOriginalQueue([]);
+        } else {
+            orderRequest.current?.abort();
+            orderedQueue.current = null;
+            setSmartFadeOrder(null);
+        }
+    }, []);
+
+    const onSmartFadeError = useCallback(error => {
+        setPlaybackMode('normal');
+        setSmartFadeMessage(error.message || 'SmartFade could not load this track.');
+    }, [setPlaybackMode]);
+
     useEffect(() => {
-        const audio = document.querySelector('audio');
-        if (!audio) return;
+        if (playbackStyle !== 'smart') return;
+        if (!smartFadeAvailable) {
+            setPlaybackMode('normal');
+            return;
+        }
+        if (!playQueue.length || orderedQueue.current === playQueue) return;
 
-        const handlePlay = () => setIsAudioPlaying(true);
-        const handlePause = () => setIsAudioPlaying(false);
-        const handleEnded = () => setIsAudioPlaying(false);
+        const upcoming = playQueue.slice(currentTrackIndex);
+        if (!upcoming.length) return;
+        const controller = new AbortController();
+        orderRequest.current = controller;
+        setSmartFadeMessage('Preparing SmartFade order…');
+        orderSmartFadeQueue(upcoming, controller.signal).then(result => {
+            if (controller.signal.aborted) return;
+            const ordered = [...playQueue.slice(0, currentTrackIndex), ...result.map(entry => entry.song)];
+            const cues = [...Array(currentTrackIndex).fill(null), ...result.map(entry => entry.cue)];
+            orderedQueue.current = ordered;
+            setSmartFadeOrder({ queue: ordered, cues });
+            setPlayQueue(current => current === playQueue ? ordered : current);
+            setSmartFadeMessage('');
+        }).catch(error => {
+            if (!controller.signal.aborted) onSmartFadeError(error);
+        });
+        return () => controller.abort();
+    }, [playbackStyle, smartFadeAvailable, playQueue, currentTrackIndex, setPlaybackMode, onSmartFadeError]);
 
-        audio.addEventListener('play', handlePlay);
-        audio.addEventListener('pause', handlePause);
-        audio.addEventListener('ended', handleEnded);
+    const smartFadeTrack = index => {
+        const song = playQueue[index];
+        return song ? {
+            song, index, key: JSON.stringify([index, song.id]),
+            cue: smartFadeOrder?.queue === playQueue ? smartFadeOrder.cues[index] : null,
+        } : null;
+    };
 
-        // Initialize state based on current audio state
-        setIsAudioPlaying(!audio.paused);
-
-        return () => {
-            audio.removeEventListener('play', handlePlay);
-            audio.removeEventListener('pause', handlePause);
-            audio.removeEventListener('ended', handleEnded);
-        };
-    }, [currentSong]); // Re-attach when song changes
+    const handleSmartFadeAdvance = useCallback(entry => {
+        if (playQueue[entry.index] === entry.song) setCurrentTrackIndex(entry.index);
+    }, [playQueue]);
 
     // Save navigation state to localStorage whenever it changes
     useEffect(() => {
@@ -368,37 +411,16 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         }
     };
 
-    // Toggle play/pause for currently playing song
-    const handleTogglePlayPause = useCallback(() => {
-        const audio = document.querySelector('audio');
-        if (audio) {
-            if (audio.paused) {
-                audio.play().catch(e => console.error('Play failed:', e));
-            } else {
-                audio.pause();
-            }
-        }
-    }, []);
+    const handleTogglePlayPause = useCallback(() => playerRef.current?.toggle(), []);
 
-    // Keyboard shortcuts (inspired by LMS)
     useKeyboardShortcuts({
         onPlayPause: handleTogglePlayPause,
         onPrevious: handlePlayPrevious,
         onNext: handlePlayNext,
-        onVolumeUp: () => {
-            const audio = document.querySelector('audio');
-            if (audio && audio.volume < 1) {
-                audio.volume = Math.min(1, audio.volume + 0.1);
-            }
-        },
-        onVolumeDown: () => {
-            const audio = document.querySelector('audio');
-            if (audio && audio.volume > 0) {
-                audio.volume = Math.max(0, audio.volume - 0.1);
-            }
-        }
+        onVolumeUp: () => playerRef.current?.adjustVolume(0.1),
+        onVolumeDown: () => playerRef.current?.adjustVolume(-0.1),
     });
-    
+
     // --- Navigation ---
 	const NavLink = ({ page, title, children, disabled = false }) => {
 		const isActive = currentView.page === page;
@@ -527,7 +549,17 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
 				</main>
 
             <CustomAudioPlayer
+                ref={playerRef}
                 song={currentSong}
+                onPlayingChange={setIsAudioPlaying}
+                smartFadeAvailable={smartFadeAvailable}
+                playbackStyle={playbackStyle}
+                onPlaybackStyleChange={setPlaybackMode}
+                smartFadeMessage={smartFadeMessage}
+                smartFadeTrack={playbackStyle === 'smart' && smartFadeOrder ? smartFadeTrack(currentTrackIndex) : null}
+                smartFadeNext={smartFadeTrack(currentTrackIndex + 1)}
+                onSmartFadeAdvance={handleSmartFadeAdvance}
+                onSmartFadeError={onSmartFadeError}
                 onPlayNext={handlePlayNext}
                 onPlayPrevious={handlePlayPrevious}
                 onEnded={handlePlayNext}
