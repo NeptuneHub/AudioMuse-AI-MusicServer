@@ -4,6 +4,12 @@ import SongAlchemy from './SongAlchemy.jsx';
 
 export default function RadioPage({ onNavigate, onAddToQueue, onPlay }) {
   const [activeTab, setActiveTab] = useState('stations'); // 'stations' or 'create'
+  const [editedStation, setEditedStation] = useState(null);
+
+  const openEditor = station => {
+    setEditedStation(station);
+    setActiveTab('create');
+  };
 
   return (
     <div>
@@ -11,7 +17,10 @@ export default function RadioPage({ onNavigate, onAddToQueue, onPlay }) {
       <div className="mb-6 border-b border-gray-700">
         <div className="flex gap-4">
           <button
-            onClick={() => setActiveTab('stations')}
+            onClick={() => {
+              setEditedStation(null);
+              setActiveTab('stations');
+            }}
             className={`px-6 py-3 font-semibold transition-all relative ${
               activeTab === 'stations'
                 ? 'text-teal-400 border-b-2 border-teal-400'
@@ -26,7 +35,7 @@ export default function RadioPage({ onNavigate, onAddToQueue, onPlay }) {
             </div>
           </button>
           <button
-            onClick={() => setActiveTab('create')}
+            onClick={() => openEditor(null)}
             className={`px-6 py-3 font-semibold transition-all relative ${
               activeTab === 'create'
                 ? 'text-teal-400 border-b-2 border-teal-400'
@@ -37,7 +46,7 @@ export default function RadioPage({ onNavigate, onAddToQueue, onPlay }) {
               <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-11a1 1 0 10-2 0v2H7a1 1 0 100 2h2v2a1 1 0 102 0v-2h2a1 1 0 100-2h-2V7z" clipRule="evenodd"></path>
               </svg>
-              Create Station
+              {editedStation ? 'Edit Station' : 'Create Station'}
             </div>
           </button>
         </div>
@@ -50,15 +59,20 @@ export default function RadioPage({ onNavigate, onAddToQueue, onPlay }) {
             onNavigate={onNavigate} 
             onAddToQueue={onAddToQueue} 
             onPlay={onPlay}
-            onSwitchToCreate={() => setActiveTab('create')}
+            onSwitchToCreate={() => openEditor(null)}
+            onEdit={openEditor}
           />
         )}
         {activeTab === 'create' && (
-          <SongAlchemy 
-            onNavigate={onNavigate} 
-            onAddToQueue={onAddToQueue} 
+          <SongAlchemy
+            key={editedStation?.id || 'new'}
+            station={editedStation}
+            onNavigate={onNavigate}
             onPlay={onPlay}
-            onRadioCreated={() => setActiveTab('stations')}
+            onSaved={() => {
+              setEditedStation(null);
+              setActiveTab('stations');
+            }}
           />
         )}
       </div>

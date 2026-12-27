@@ -384,6 +384,7 @@ func migrateDB() error {
 		seed_songs TEXT NOT NULL,
 		temperature REAL NOT NULL DEFAULT 1.0,
 		subtract_distance REAL NOT NULL DEFAULT 0.3,
+		vocal_mode TEXT NOT NULL DEFAULT 'mixed',
 		created_at TEXT NOT NULL,
 		updated_at TEXT NOT NULL,
 		FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -398,6 +399,7 @@ func migrateDB() error {
 	maybeAddColumn(&columnsAdded, db, "radio_stations", "seed_songs", "TEXT NOT NULL")
 	maybeAddColumn(&columnsAdded, db, "radio_stations", "temperature", "REAL NOT NULL DEFAULT 1.0")
 	maybeAddColumn(&columnsAdded, db, "radio_stations", "subtract_distance", "REAL NOT NULL DEFAULT 0.3")
+	maybeAddColumn(&columnsAdded, db, "radio_stations", "vocal_mode", "TEXT NOT NULL DEFAULT 'mixed'")
 	maybeAddColumn(&columnsAdded, db, "radio_stations", "created_at", "TEXT NOT NULL")
 	maybeAddColumn(&columnsAdded, db, "radio_stations", "updated_at", "TEXT NOT NULL")
 

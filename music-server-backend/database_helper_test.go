@@ -318,3 +318,35 @@ func setupFullTestDB(t *testing.T) *sql.DB {
 
 	return db
 }
+
+func TestMultiWordSearchStaysFastOnABigLibrary(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if !ftsAvailable(db) {
+		t.Skip("fts5 is not available")
+	}
+	if _, err := db.Exec(`CREATE INDEX idx_cancelled ON songs(cancelled)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 11999)
+		INSERT INTO songs (id, title, artist, album, album_path, path, duration, play_count)
+		SELECT i, 'the river in time ' || i, 'Artist ' || (i % 500), 'Album ' || (i % 900), '/a/' || (i % 900), '/a/' || i, 180, 0 FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	songs, err := QuerySongs(db, SongQueryOptions{SearchTerm: "the river in time 11", Limit: 12})
+	if err != nil || len(songs) != 12 {
+		t.Fatalf("got %d songs, error %v", len(songs), err)
+	}
+	count, err := CountSongs(db, "the river in time 11999")
+	if err != nil || count != 1 {
+		t.Fatalf("counted %d songs, error %v", count, err)
+	}
+	if _, err := QueryArtists(db, ArtistQueryOptions{SearchTerm: "the river", Limit: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if spent := time.Since(start); spent > 2*time.Second {
+		t.Fatalf("the search took %v", spent)
+	}
+}

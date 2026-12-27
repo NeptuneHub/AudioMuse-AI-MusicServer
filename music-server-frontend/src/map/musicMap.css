@@ -1,0 +1,85 @@
+.music-map {
+    position: relative;
+    width: 100%;
+    height: min(700px, 70vh, max(320px, 100vw));
+    overflow: hidden;
+    border-radius: 12px;
+    background: #111827;
+    box-shadow: inset 0 0 0 1px #374151;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.music-map .map-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.music-map .map-front { pointer-events: none; }
+.music-map .map-songs { cursor: grab; touch-action: none; }
+.music-map .map-songs:active { cursor: grabbing; }
+.music-map.over-song .map-songs { cursor: pointer; }
+.music-map.lasso-on .map-songs { cursor: crosshair; }
+
+.map-tip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    max-width: min(280px, 80%);
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--tip-color, #374151);
+    background: #1f2937;
+    color: #f3f4f6;
+    font-size: 13px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}
+
+.map-tip[hidden] { display: none; }
+.map-tip-title { font-weight: 600; }
+.map-tip-artist, .map-tip-genre { color: #9ca3af; }
+.map-tip-genre { margin-top: 2px; font-size: 12px; }
+
+.map-message {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 64px;
+    text-align: center;
+    color: #9ca3af;
+    pointer-events: none;
+}
+
+.map-buttons {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.map-buttons button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 8px;
+    border: 1px solid #4b5563;
+    background: #1f2937;
+    color: #f3f4f6;
+}
+
+.map-buttons button:hover { background: #374151; }
+.map-buttons button[aria-pressed="true"] { background: #0d9488; border-color: #2dd4bf; }

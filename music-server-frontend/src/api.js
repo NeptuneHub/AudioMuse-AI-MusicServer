@@ -222,21 +222,57 @@ export async function getRecentlyPlayed(limit = 50, offset = 0, genre = '') {
 }
 
 // Radio API functions
-export async function createRadio(name, seedSongs, temperature, subtractDistance) {
-    const res = await apiFetch('/api/radios', {
-        method: 'POST',
+export async function saveRadio(radioId, { name, items, temperature, subtractDistance, vocalMode }) {
+    const res = await apiFetch(radioId ? `/api/radios/${radioId}` : '/api/radios', {
+        method: radioId ? 'PUT' : 'POST',
         body: JSON.stringify({
             name,
-            seed_songs: JSON.stringify(seedSongs),
+            seed_songs: JSON.stringify(items),
             temperature,
-            subtract_distance: subtractDistance
+            subtract_distance: subtractDistance,
+            vocal_mode: vocalMode
         })
     });
     if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || `Failed to create radio: ${res.status}`);
+        throw new Error(errorData.error || `Failed to save radio: ${res.status}`);
     }
     return await res.json();
+}
+
+export async function runAlchemy({ items, n = 200, temperature, subtractDistance, vocalMode, preview }) {
+    const res = await apiFetch('/api/alchemy', {
+        method: 'POST',
+        body: JSON.stringify({
+            items: items.map(({ id, op, type }) => ({ id, op, type: type || 'song' })),
+            n,
+            temperature,
+            subtract_distance: subtractDistance,
+            ...(vocalMode && vocalMode !== 'mixed' ? { vocal_mode: vocalMode } : {}),
+            ...(preview ? { preview: true } : {})
+        })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+        throw new Error(typeof data.error === 'string' ? data.error : `Alchemy failed: ${res.status}`);
+    }
+    const songs = (data.results || []).map(({ item_id, title, author, artist }) => ({
+        id: item_id, title: title || '', artist: author || artist || ''
+    }));
+    const notes = (data.ignored_anchors || []).map(({ name, problem }) => `Anchor "${name}" was ignored: ${problem}.`);
+    if (data.shortfall > 0) notes.push(`${songs.length} of ${data.requested} songs qualified.`);
+    return { data, songs, notes };
+}
+
+export async function getRadioSongs(radioId, radioName) {
+    const seed = await getRadioSeed(radioId);
+    const { songs, notes } = await runAlchemy({
+        items: JSON.parse(seed.seed_songs),
+        temperature: seed.temperature,
+        subtractDistance: seed.subtract_distance,
+        vocalMode: seed.vocal_mode
+    });
+    return { notes, songs: songs.map(song => ({ ...song, _radioId: radioId, _radioName: radioName, _isRadioSong: true })) };
 }
 
 export async function getRadios() {
@@ -334,3 +370,16 @@ export async function semanticSearch(query, limit = 50) {
     return await res.json();
 }
 
+export async function searchByRecording(clip, count, signal) {
+    const form = new FormData();
+    form.append('clip', clip, clip.name);
+    form.append('n_results', String(count));
+    const res = await apiFetch('/api/v1/recording/search', { method: 'POST', body: form, signal });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Search failed: ${res.status}`);
+    return data;
+}
+
+export async function warmRecordingSearch() {
+    await apiFetch('/api/v1/recording/warmup', { method: 'POST' });
+}

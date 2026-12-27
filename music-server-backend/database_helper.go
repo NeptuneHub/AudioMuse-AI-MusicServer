@@ -108,6 +108,8 @@ type SongResult struct {
 // ARTIST QUERIES
 // ============================================================================
 
+const matchesSearch = "rowid IN (SELECT rowid FROM songs_fts WHERE songs_fts MATCH ?)"
+
 // QueryArtists fetches artists based on provided options
 func buildFTSQuery(term string) string {
 	if term == "" {
@@ -192,10 +194,8 @@ func QueryArtists(db *sql.DB, opts ArtistQueryOptions) ([]ArtistResult, error) {
 	// Search filter (support multi-word AND semantics, prefer FTS when possible)
 	if opts.SearchTerm != "" {
 		if ftsAvailable(db) {
-			// join FTS table and match
 			ftsQuery := buildFTSQuery(opts.SearchTerm)
-			query.WriteString(" JOIN songs_fts f ON f.rowid = songs.rowid")
-			whereClauses = append(whereClauses, "songs_fts MATCH ?")
+			whereClauses = append(whereClauses, "songs."+matchesSearch)
 			args = append(args, ftsQuery)
 		} else {
 			words := strings.Fields(opts.SearchTerm)
@@ -347,9 +347,7 @@ func QueryAlbums(db *sql.DB, opts AlbumQueryOptions) ([]AlbumResult, error) {
 
 	if opts.SearchTerm != "" {
 		if ftsAvailable(db) {
-			// join FTS and filter
-			query.WriteString(" JOIN songs_fts f ON f.rowid = songs.rowid")
-			whereClauses = append(whereClauses, "songs_fts MATCH ?")
+			whereClauses = append(whereClauses, "songs."+matchesSearch)
 			args = append(args, buildFTSQuery(opts.SearchTerm))
 		} else {
 			words := strings.Fields(opts.SearchTerm)
@@ -581,8 +579,7 @@ func QuerySongs(db *sql.DB, opts SongQueryOptions) ([]SongResult, error) {
 
 	if opts.SearchTerm != "" {
 		if ftsAvailable(db) {
-			query.WriteString(" JOIN songs_fts f ON f.rowid = s.rowid")
-			whereClauses = append(whereClauses, "songs_fts MATCH ?")
+			whereClauses = append(whereClauses, "s."+matchesSearch)
 			args = append(args, buildFTSQuery(opts.SearchTerm))
 		} else {
 			words := strings.Fields(opts.SearchTerm)
@@ -864,7 +861,7 @@ func CountSongs(db *sql.DB, searchTerm string) (int, error) {
 
 	if searchTerm != "" {
 		if ftsAvailable(db) {
-			query = `SELECT COUNT(*) FROM songs JOIN songs_fts f ON f.rowid = songs.rowid WHERE songs_fts MATCH ? AND cancelled = 0`
+			query = `SELECT COUNT(*) FROM songs WHERE ` + matchesSearch + ` AND cancelled = 0`
 			args = []interface{}{buildFTSQuery(searchTerm)}
 		} else {
 			query = `SELECT COUNT(*) FROM songs WHERE (title LIKE ? OR artist LIKE ? OR album LIKE ?) AND cancelled = 0`
@@ -892,8 +889,8 @@ func CountArtists(db *sql.DB, searchTerm string, useEffective bool) (int, error)
 					WHEN songs.album_artist IS NOT NULL AND TRIM(songs.album_artist) != ''
 						AND LOWER(TRIM(songs.album_artist)) NOT IN ('unknown','unknown artist')
 					THEN songs.album_artist ELSE songs.artist END)
-				FROM songs JOIN songs_fts f ON f.rowid = songs.rowid
-				WHERE songs_fts MATCH ? AND cancelled = 0`
+				FROM songs
+				WHERE ` + matchesSearch + ` AND cancelled = 0`
 				args = []interface{}{buildFTSQuery(searchTerm)}
 			} else {
 				query = `SELECT COUNT(DISTINCT CASE
@@ -915,7 +912,7 @@ func CountArtists(db *sql.DB, searchTerm string, useEffective bool) (int, error)
 	} else {
 		if searchTerm != "" {
 			if ftsAvailable(db) {
-				query = `SELECT COUNT(DISTINCT songs.artist) FROM songs JOIN songs_fts f ON f.rowid = songs.rowid WHERE songs_fts MATCH ? AND songs.artist != '' AND cancelled = 0`
+				query = `SELECT COUNT(DISTINCT songs.artist) FROM songs WHERE ` + matchesSearch + ` AND songs.artist != '' AND cancelled = 0`
 				args = []interface{}{buildFTSQuery(searchTerm)}
 			} else {
 				query = `SELECT COUNT(DISTINCT artist) FROM songs WHERE artist LIKE ? AND artist != '' AND cancelled = 0`
@@ -941,8 +938,8 @@ func CountAlbums(db *sql.DB, searchTerm string) (int, error) {
 			query = `SELECT COUNT(DISTINCT CASE
 				WHEN songs.album_path IS NOT NULL AND songs.album_path != ''
 				THEN songs.album_path || '|||' || songs.album ELSE songs.album END)
-			FROM songs JOIN songs_fts f ON f.rowid = songs.rowid
-			WHERE songs_fts MATCH ? AND songs.album != '' AND cancelled = 0`
+			FROM songs
+			WHERE ` + matchesSearch + ` AND songs.album != '' AND cancelled = 0`
 			args = []interface{}{buildFTSQuery(searchTerm)}
 		} else {
 			query = `SELECT COUNT(DISTINCT CASE

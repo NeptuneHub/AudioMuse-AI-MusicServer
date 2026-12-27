@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -18,10 +19,16 @@ func getSongsByIDs(ids []string) ([]SubsonicSong, error) {
 		return nil, err
 	}
 
-	// Convert to spec-aligned SubsonicSong (Child) format
-	var songs []SubsonicSong
+	found := make(map[string]SongResult, len(results))
 	for _, result := range results {
-		songs = append(songs, buildSubsonicSong(result))
+		found[result.ID] = result
+	}
+	songs := make([]SubsonicSong, 0, len(results))
+	for _, id := range ids {
+		if result, ok := found[id]; ok {
+			songs = append(songs, buildSubsonicSong(result))
+			delete(found, id)
+		}
 	}
 
 	return songs, nil
@@ -32,14 +39,22 @@ func subsonicGetSimilarSongs(c *gin.Context) {
 	_ = c.MustGet("user").(User)
 
 	songId := c.Query("id")
-	count := c.DefaultQuery("count", "20")
+	count, err := strconv.Atoi(c.DefaultQuery("count", "20"))
+	if err != nil || count < 1 {
+		count = 20
+	}
+	count = min(count, 500)
 
 	if songId == "" {
 		subsonicRespond(c, newSubsonicErrorResponse(10, "Parameter 'id' is required."))
 		return
 	}
 
-	body, statusCode, err := audioMuseClient.GetSimilarTracks(c.Request.Context(), songId, count)
+	engine, err := similarSongsEngine(db)
+	if err != nil {
+		log.Printf("Error reading the similar songs setting: %v", err)
+	}
+	body, statusCode, err := audioMuseClient.GetSimilarSongs(c.Request.Context(), engine, songId, count)
 	if err == ErrAudioMuse401 {
 		subsonicRespond(c, newSubsonicErrorResponse(0, "AudioMuse-AI authentication failed."))
 		return
@@ -51,22 +66,15 @@ func subsonicGetSimilarSongs(c *gin.Context) {
 	}
 
 	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI returned non-OK status: %d - %s", statusCode, string(body))
-		subsonicRespond(c, newSubsonicErrorResponse(0, fmt.Sprintf("AudioMuse-AI Core error: %s", string(body))))
+		log.Printf("AudioMuse-AI %s similar songs returned non-OK status: %d - %s", engine, statusCode, string(body))
+		subsonicRespond(c, newSubsonicErrorResponse(0, coreErrorText(body, statusCode)))
 		return
 	}
 
-	var similarTracks []struct {
-		ItemID string `json:"item_id"`
-	}
-	if err := json.Unmarshal(body, &similarTracks); err != nil {
+	songIDs, err := parseSimilarSongIDs(body, songId, count)
+	if err != nil {
 		subsonicRespond(c, newSubsonicErrorResponse(0, "Failed to parse similar tracks from AudioMuse-AI Core."))
 		return
-	}
-
-	var songIDs []string
-	for _, track := range similarTracks {
-		songIDs = append(songIDs, track.ItemID)
 	}
 
 	songs, err := getSongsByIDs(songIDs)

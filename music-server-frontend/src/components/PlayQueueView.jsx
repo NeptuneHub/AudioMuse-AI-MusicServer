@@ -166,7 +166,7 @@ const SongActionsMenu = ({ song, onAddToPlaylist, onInstantMix, audioMuseUrl, on
 /**
  * A modal component to display and manage the current play queue.
  */
-function PlayQueueView({ isOpen, onClose, queue, currentIndex, onRemove, onSelect, onTogglePlayPause, onAddToPlaylist, onInstantMix, audioMuseUrl, onClearQueue, onReorder, onCreateSongPath, onSimilarArtists }) {
+function PlayQueueView({ isOpen, onClose, queue, currentIndex, onRemove, onSelect, onTogglePlayPause, onAddToPlaylist, onInstantMix, audioMuseUrl, onClearQueue, onReorder, onCreateSongPath, onSimilarArtists, smartFadeAvailable, smartFadeEnabled, onToggleSmartFade }) {
     const [activeMenu, setActiveMenu] = useState({ index: null, style: {} });
     const [startSongId, setStartSongId] = useState(null);
     const [endSongId, setEndSongId] = useState(null);
@@ -319,9 +319,24 @@ function PlayQueueView({ isOpen, onClose, queue, currentIndex, onRemove, onSelec
                 className="bg-gray-800 w-full max-w-2xl h-[60vh] rounded-t-lg shadow-lg flex flex-col"
                 onClick={e => e.stopPropagation()}
             >
-                <div className="p-3 sm:p-4 border-b border-gray-700 flex justify-between items-center flex-shrink-0">
-                    <h2 className="text-lg sm:text-xl font-bold text-white">Up Next</h2>
-                    <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
+                <div className="p-3 sm:p-4 border-b border-gray-700 flex flex-wrap items-center gap-2 flex-shrink-0">
+                    <h2 className="mr-auto text-lg sm:text-xl font-bold text-white">Up Next</h2>
+                    <div className="order-2 sm:order-1 w-full sm:w-auto flex items-center flex-wrap gap-1.5 sm:gap-2">
+                        {smartFadeAvailable && (
+                            <button
+                                type="button"
+                                aria-pressed={smartFadeEnabled}
+                                onClick={onToggleSmartFade}
+                                className={`text-xs sm:text-sm border-2 hover:scale-105 transition-all rounded-lg font-bold py-1 px-2 sm:px-3 ${
+                                    smartFadeEnabled
+                                        ? 'border-teal-500 text-teal-400 bg-teal-500/10 hover:bg-teal-500/20'
+                                        : 'border-gray-500 text-gray-400 bg-gray-500/10 hover:bg-gray-500/20'
+                                }`}
+                                title={smartFadeEnabled ? 'Songs flow into each other. Click to turn Smart Fade off.' : 'Click to mix each song into the next.'}
+                            >
+                                Smart Fade: {smartFadeEnabled ? 'On' : 'Off'}
+                            </button>
+                        )}
                         <button 
                             onClick={() => setShowSaveAsPlaylist(true)}
                             disabled={queue.length === 0}
@@ -346,10 +361,10 @@ function PlayQueueView({ isOpen, onClose, queue, currentIndex, onRemove, onSelec
                          <button onClick={onClearQueue} className="text-xs sm:text-sm border-2 border-red-500 text-red-400 bg-red-500/10 hover:bg-red-500/20 hover:scale-105 transition-all rounded-lg font-bold py-1 px-2 sm:px-3">
                             Clear
                         </button>
-                        <button onClick={onClose} className="text-gray-400 hover:text-white p-1">
-                            <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
-                        </button>
                     </div>
+                    <button onClick={onClose} aria-label="Close" className="order-1 sm:order-2 text-gray-400 hover:text-white p-1">
+                        <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                    </button>
                 </div>
 
                 <ul ref={queueListRef} className="overflow-y-auto flex-grow p-2">

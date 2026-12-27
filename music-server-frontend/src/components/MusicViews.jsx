@@ -1,6 +1,6 @@
 // Suggested path: music-server-frontend/src/components/MusicViews.jsx
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch, subsonicFetch, starSong, unstarSong, getStarredSongs, getGenres, getMusicCounts, getRecentlyAdded, getMostPlayed, getRecentlyPlayed, getRadioSeed, getAudioMuseSimilarArtists } from '../api';
+import { subsonicFetch, starSong, unstarSong, getStarredSongs, getGenres, getMusicCounts, getRecentlyAdded, getMostPlayed, getRecentlyPlayed, getRadioSongs, getAudioMuseSimilarArtists } from '../api';
 const formatDate = (isoString) => {
     if (!isoString) return 'Never';
     try {
@@ -255,41 +255,7 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
                 radioFetchedRef.current = true;
 
                 try {
-                    // Get the radio seed configuration
-                    const seedData = await getRadioSeed(filter.radioId);
-                    const items = JSON.parse(seedData.seed_songs);
-
-                    // Run alchemy with n=200
-                    const alchemyPayload = {
-                        items,
-                        n: 200,
-                        temperature: seedData.temperature,
-                        subtract_distance: seedData.subtract_distance
-                    };
-
-                    const response = await apiFetch('/api/alchemy', {
-                        method: 'POST',
-                        body: JSON.stringify(alchemyPayload)
-                    });
-
-                    const data = await response.json();
-
-                    if (!response.ok || data.error) {
-                        console.error('Radio auto-rerun failed:', data.error);
-                        setRadioFetching(false);
-                        return;
-                    }
-
-                    // Map results and add to queue
-                    const newSongs = (data.results || []).map(r => ({
-                        id: r.item_id || r.id || r.songId || '',
-                        title: r.title || r.name || '',
-                        artist: r.author || r.artist || r.creator || ''
-                    }));
-
-                    console.log(`✨ Radio auto-rerun complete: ${newSongs.length} new songs added to queue`);
-
-                    // Add new songs to the queue
+                    const { songs: newSongs } = await getRadioSongs(filter.radioId);
                     newSongs.forEach(song => onAddToQueue(song));
 
                 } catch (err) {
@@ -451,6 +417,7 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
                         songList = filter.results;
                     } else if (filter?.similarToSongId) {
                         const data = await subsonicFetch('getSimilarSongs.view', { id: filter.similarToSongId, count: PAGE_SIZE });
+                        if (data.status === 'failed') throw new Error(data.error?.message);
                         songList = data.directory?.song || [];
                     } else if (filter) {
                         const endpoint = filter.albumId ? 'getAlbum.view' : 'getPlaylist.view';
@@ -528,7 +495,9 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
         const listToPlay = allSongs.length > 0 ? allSongs : songs;
         if (listToPlay.length > 0) {
             // Refresh queue and start playing (even if paused)
-            onPlay(listToPlay[0], listToPlay);
+            onPlay(listToPlay[0], listToPlay, {
+                arrange: Boolean(filter?.arrange || filter?.similarToSongId || isRadioView || filter?.type === 'clap-search'),
+            });
         }
     };
 

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -14,16 +16,22 @@ import (
 const smartFadeCorePath = "/api/recording_search"
 
 func smartFadeAvailability(c *gin.Context) {
-	_, err := audioMuseClient.baseURL()
-	c.JSON(http.StatusOK, gin.H{"configured": err == nil})
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	_, status, err := audioMuseClient.Post(ctx, smartFadeCorePath+"/smart_fade", strings.NewReader("{}"))
+	c.JSON(http.StatusOK, gin.H{"configured": err == nil && status == http.StatusBadRequest})
+}
+
+func smartFadeWarmup(c *gin.Context) {
+	audioMuseClient.ProxyGin(c, http.MethodPost, smartFadeCorePath+"/smart_fade/warmup")
 }
 
 func smartFadeOrder(c *gin.Context) {
-	proxySmartFade(c, http.MethodPost, "/smart_fade", c.Request.URL.Query())
+	audioMuseClient.ProxyGin(c, http.MethodPost, smartFadeCorePath+"/smart_fade")
 }
 
 func smartFadeTransition(c *gin.Context) {
-	proxySmartFade(c, http.MethodGet, "/transition", c.Request.URL.Query())
+	audioMuseClient.ProxyGin(c, http.MethodGet, smartFadeCorePath+"/transition")
 }
 
 func smartFadeAudio(c *gin.Context) {
@@ -47,17 +55,9 @@ func smartFadeAudio(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not look up the song."})
 		return
 	}
-	proxySmartFade(c, http.MethodGet, "/play/"+url.PathEscape(id), url.Values{
+	c.Request.URL.RawQuery = url.Values{
 		"start":   {strconv.FormatFloat(start, 'f', -1, 64)},
 		"seconds": {strconv.FormatFloat(seconds, 'f', -1, 64)},
-	}, "X-Song-Seconds")
-}
-
-func proxySmartFade(c *gin.Context, method, path string, query url.Values, responseHeaders ...string) {
-	// Core may have multiple media providers. Match the MusicServer queue against its provider.
-	if server := getEnv("AUDIOMUSE_AI_SMART_FADE_SERVER", ""); server != "" {
-		query.Set("server", server)
-	}
-	c.Request.URL.RawQuery = query.Encode()
-	audioMuseClient.ProxyGin(c, method, smartFadeCorePath+path, responseHeaders...)
+	}.Encode()
+	audioMuseClient.ProxyGin(c, http.MethodGet, smartFadeCorePath+"/play/"+url.PathEscape(id), "X-Song-Seconds")
 }

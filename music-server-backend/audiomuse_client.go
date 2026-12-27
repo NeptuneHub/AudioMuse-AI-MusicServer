@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,9 +21,15 @@ import (
 // It handles URL resolution, authentication token management, HTTP client lifecycle,
 // and consistent 401 error handling across all endpoints.
 type AudioMuseClient struct {
-	db         *sql.DB
-	httpClient *http.Client
+	db           *sql.DB
+	httpClient   *http.Client
+	uploadClient *http.Client
 }
+
+const (
+	coreServerConfigKey  = "audiomuse_ai_server_name"
+	recordingCoreTimeout = 3 * time.Minute
+)
 
 // ErrAudioMuse401 is returned by Get and Post when AudioMuse-AI responds with 401.
 // Callers should handle this by returning a 503 or appropriate error response.
@@ -35,6 +42,9 @@ func NewAudioMuseClient(db *sql.DB) *AudioMuseClient {
 		db: db,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
+		},
+		uploadClient: &http.Client{
+			Timeout: recordingCoreTimeout,
 		},
 	}
 }
@@ -69,6 +79,41 @@ func (cl *AudioMuseClient) baseURL() (string, error) {
 
 	log.Printf("Using AudioMuse-AI URL from database config")
 	return strings.TrimSuffix(url, "/"), nil
+}
+
+func (cl *AudioMuseClient) serverName() (string, error) {
+	for _, key := range []string{"AUDIOMUSE_AI_SERVER", "AUDIOMUSE_AI_SMART_FADE_SERVER"} {
+		if name := strings.TrimSpace(os.Getenv(key)); name != "" {
+			return name, nil
+		}
+	}
+	name, err := GetConfig(cl.db, coreServerConfigKey)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return strings.TrimSpace(name), err
+}
+
+func (cl *AudioMuseClient) requestURL(path string, queryParams url.Values) (string, error) {
+	baseURL, err := cl.baseURL()
+	if err != nil {
+		return "", err
+	}
+	query := url.Values{}
+	for key, values := range queryParams {
+		query[key] = values
+	}
+	server, err := cl.serverName()
+	if err != nil {
+		log.Printf("Error reading the AudioMuse-AI server name: %v", err)
+	}
+	if server != "" {
+		query.Set("server", server)
+	}
+	if len(query) == 0 {
+		return baseURL + path, nil
+	}
+	return baseURL + path + "?" + query.Encode(), nil
 }
 
 // token resolves the AudioMuse-AI API token from environment variables or database config.
@@ -125,15 +170,9 @@ func (cl *AudioMuseClient) buildRequest(ctx context.Context, method, targetURL s
 // Get performs a GET request to the given path with optional query parameters.
 // Returns (body, statusCode, error). On 401 from AudioMuse-AI, returns ErrAudioMuse401.
 func (cl *AudioMuseClient) Get(ctx context.Context, path string, queryParams url.Values) ([]byte, int, error) {
-	baseURL, err := cl.baseURL()
+	fullURL, err := cl.requestURL(path, queryParams)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to resolve AudioMuse-AI base URL: %v", err)
-	}
-
-	// Build full URL with query parameters
-	fullURL := baseURL + path
-	if len(queryParams) > 0 {
-		fullURL = fullURL + "?" + queryParams.Encode()
 	}
 
 	req, err := cl.buildRequest(ctx, "GET", fullURL, nil)
@@ -163,19 +202,31 @@ func (cl *AudioMuseClient) Get(ctx context.Context, path string, queryParams url
 // Post performs a POST request with the given body.
 // Returns (body, statusCode, error). On 401 from AudioMuse-AI, returns ErrAudioMuse401.
 func (cl *AudioMuseClient) Post(ctx context.Context, path string, body io.Reader) ([]byte, int, error) {
-	baseURL, err := cl.baseURL()
+	return cl.post(ctx, cl.httpClient, path, "", -1, body)
+}
+
+func (cl *AudioMuseClient) PostUpload(ctx context.Context, path, contentType string, length int64, body io.Reader) ([]byte, int, error) {
+	return cl.post(ctx, cl.uploadClient, path, contentType, length, body)
+}
+
+func (cl *AudioMuseClient) post(ctx context.Context, client *http.Client, path, contentType string, length int64, body io.Reader) ([]byte, int, error) {
+	fullURL, err := cl.requestURL(path, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to resolve AudioMuse-AI base URL: %v", err)
 	}
-
-	fullURL := baseURL + path
 
 	req, err := cl.buildRequest(ctx, "POST", fullURL, body)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to build request: %v", err)
 	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if length > 0 {
+		req.ContentLength = length
+	}
 
-	resp, err := cl.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to contact AudioMuse-AI: %v", err)
 	}
@@ -200,17 +251,10 @@ func (cl *AudioMuseClient) Post(ctx context.Context, path string, body io.Reader
 // returns immediately (never proxies the 401 to the frontend).
 // When response headers are requested, successful responses are streamed with those headers.
 func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string, responseHeaders ...string) {
-	baseURL, err := cl.baseURL()
+	fullURL, err := cl.requestURL(path, c.Request.URL.Query())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
-	}
-
-	fullURL := baseURL + path
-
-	// Preserve query string from original request
-	if c.Request.URL.RawQuery != "" {
-		fullURL = fullURL + "?" + c.Request.URL.RawQuery
 	}
 
 	req, err := cl.buildRequest(c.Request.Context(), method, fullURL, c.Request.Body)
@@ -226,6 +270,12 @@ func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string, respons
 	}
 	if accept := c.GetHeader("Accept"); accept != "" {
 		req.Header.Set("Accept", accept)
+	}
+	if c.Request.ContentLength > 0 {
+		req.ContentLength = c.Request.ContentLength
+	}
+	if slices.Contains(responseHeaders, "Content-Encoding") {
+		req.Header.Set("Accept-Encoding", c.GetHeader("Accept-Encoding"))
 	}
 
 	resp, err := cl.httpClient.Do(req)
@@ -264,17 +314,11 @@ func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string, respons
 		return
 	}
 
+	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
+		c.Header("Content-Encoding", encoding)
+	}
 	// Pass through the response with all original headers
 	c.Data(resp.StatusCode, resp.Header.Get("Content-Type"), body)
-}
-
-// GetSimilarTracks returns similar tracks for a given song.
-func (cl *AudioMuseClient) GetSimilarTracks(ctx context.Context, itemID, n string) ([]byte, int, error) {
-	params := url.Values{
-		"item_id": []string{itemID},
-		"n":       []string{n},
-	}
-	return cl.Get(ctx, "/api/similar_tracks", params)
 }
 
 // GetSongPath finds a path between two songs.
@@ -299,11 +343,6 @@ func (cl *AudioMuseClient) ClapSearch(ctx context.Context, body io.Reader) ([]by
 // ClapTopQueries retrieves the top CLAP queries.
 func (cl *AudioMuseClient) ClapTopQueries(ctx context.Context) ([]byte, int, error) {
 	return cl.Get(ctx, "/api/clap/top_queries", nil)
-}
-
-// GetMap retrieves the music map data.
-func (cl *AudioMuseClient) GetMap(ctx context.Context, queryParams url.Values) ([]byte, int, error) {
-	return cl.Get(ctx, "/api/map", queryParams)
 }
 
 // GetVoyagerSearchTracks searches tracks for the map UI's autocomplete.

@@ -61,6 +61,7 @@ type RadioStation struct {
 	SeedSongs        string  `json:"seed_songs"` // JSON string: [{"id":"123","op":"ADD"},...]
 	Temperature      float64 `json:"temperature"`
 	SubtractDistance float64 `json:"subtract_distance"`
+	VocalMode        string  `json:"vocal_mode"`
 	CreatedAt        string  `json:"created_at"`
 	UpdatedAt        string  `json:"updated_at"`
 }

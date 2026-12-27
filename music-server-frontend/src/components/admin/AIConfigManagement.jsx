@@ -1,9 +1,19 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { subsonicFetch } from '../../api';
+import { apiFetch, subsonicFetch } from '../../api';
+
+const SIMILAR_SONGS = [
+    ['musicnn', 'Similar songs (standard, MusiCNN)'],
+    ['dclap', 'DCLAP similar songs'],
+    ['hyperbolic', 'Hyperbolic search'],
+    ['semgrove', 'SemGrove search'],
+];
 
 function AIConfigManagement({ onConfigChange }) {
     const [audiomuseUrl, setAudiomuseUrl] = useState('');
     const [apiToken, setApiToken] = useState('');
+    const [serverName, setServerName] = useState('');
+    const [servers, setServers] = useState([]);
+    const [similarSongs, setSimilarSongs] = useState('musicnn');
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
 
@@ -21,6 +31,11 @@ function AIConfigManagement({ onConfigChange }) {
             const tokenConfig = allConfigs.find(c => c.name === 'audiomuse_ai_api_token');
             setAudiomuseUrl(urlConfig?.value || '');
             setApiToken(tokenConfig?.value || '');
+            setServerName(allConfigs.find(c => c.name === 'audiomuse_ai_server_name')?.value || '');
+            setSimilarSongs(allConfigs.find(c => c.name === 'audiomuse_ai_similar_songs')?.value || 'musicnn');
+            if (!urlConfig?.value) return;
+            const answer = await apiFetch('/api/v1/admin/audiomuse/servers');
+            setServers(answer.ok ? (await answer.json()).servers || [] : []);
         } catch (err) {
             setError(err.message || 'Failed to fetch configuration');
         }
@@ -36,6 +51,9 @@ function AIConfigManagement({ onConfigChange }) {
         try {
             await subsonicApiRequest('setConfiguration.view', { key: 'audiomuse_ai_core_url', value: audiomuseUrl });
             await subsonicApiRequest('setConfiguration.view', { key: 'audiomuse_ai_api_token', value: apiToken });
+            await subsonicApiRequest('setConfiguration.view', { key: 'audiomuse_ai_server_name', value: serverName });
+            await subsonicApiRequest('setConfiguration.view', { key: 'audiomuse_ai_similar_songs', value: similarSongs });
+            await fetchConfig();
             setMessage('Configuration saved successfully!');
             onConfigChange();
             setTimeout(() => setMessage(''), 3000);
@@ -68,6 +86,41 @@ function AIConfigManagement({ onConfigChange }) {
                     placeholder="Leave blank if not required"
                     className="w-full p-2 bg-gray-700 rounded border border-gray-600"
                 />
+            </div>
+            <div className="space-y-2 mt-4">
+                <label htmlFor="audiomuse-server" className="block text-sm font-medium text-gray-300">Name of this music server in AudioMuse-AI</label>
+                {servers.length > 0 ? (
+                    <select
+                        id="audiomuse-server"
+                        value={serverName}
+                        onChange={(e) => setServerName(e.target.value)}
+                        className="w-full p-2 bg-gray-700 rounded border border-gray-600"
+                    >
+                        <option value="">AudioMuse-AI default ({servers.find(s => s.is_default)?.name || 'not set'})</option>
+                        {servers.map(s => <option key={s.name} value={s.name}>{s.name}</option>)}
+                        {serverName && !servers.some(s => s.name === serverName) && <option value={serverName}>{serverName} (not found)</option>}
+                    </select>
+                ) : (
+                    <input
+                        type="text"
+                        id="audiomuse-server"
+                        value={serverName}
+                        onChange={(e) => setServerName(e.target.value)}
+                        placeholder="Leave blank for the AudioMuse-AI default server"
+                        className="w-full p-2 bg-gray-700 rounded border border-gray-600"
+                    />
+                )}
+            </div>
+            <div className="space-y-2 mt-4">
+                <label htmlFor="audiomuse-similar" className="block text-sm font-medium text-gray-300">Similar songs search</label>
+                <select
+                    id="audiomuse-similar"
+                    value={similarSongs}
+                    onChange={(e) => setSimilarSongs(e.target.value)}
+                    className="w-full p-2 bg-gray-700 rounded border border-gray-600"
+                >
+                    {SIMILAR_SONGS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
             </div>
             <div className="mt-4 flex justify-end">
                 <button onClick={handleSave} className="border-2 border-teal-500 text-teal-400 bg-teal-500/10 hover:bg-teal-500/20 hover:scale-105 transition-all font-bold py-2 px-4 rounded-lg">Save</button>

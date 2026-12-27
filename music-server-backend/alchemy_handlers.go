@@ -13,12 +13,21 @@ type AlchemyRequest struct {
 	Items []struct {
 		ID   string `json:"id"`
 		Op   string `json:"op"`
-		Type string `json:"type"` // "song" or "artist"
+		Type string `json:"type"` // "song", "artist", "playlist", "mood" or "anchor"
 	} `json:"items"`
 	N                int     `json:"n"`
 	Temperature      float64 `json:"temperature"`
 	SubtractDistance float64 `json:"subtract_distance"`
 	Preview          bool    `json:"preview,omitempty"` // Added: preview mode flag
+	VocalMode        string  `json:"vocal_mode,omitempty"`
+}
+
+func alchemyMoodsHandler(c *gin.Context) {
+	audioMuseClient.ProxyGin(c, http.MethodGet, "/api/mood_centroids")
+}
+
+func alchemyAnchorsHandler(c *gin.Context) {
+	audioMuseClient.ProxyGin(c, http.MethodGet, "/api/anchors")
 }
 
 func AlchemyHandler(c *gin.Context) {

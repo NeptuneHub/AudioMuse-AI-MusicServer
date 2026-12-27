@@ -3,16 +3,16 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { Songs, AddToPlaylistModal } from './MusicViews.jsx';
 import RadioPage from './RadioPage.jsx';
 import TextSongSearch from './TextSongSearch.jsx';
+import RecordingSearch from './RecordingSearch.jsx';
 import Map from './Map.jsx';
 import Playlists from './Playlists.jsx';
 import AdminPanel from './AdminPanel.jsx';
 import UserSettings from './UserSettings.jsx';
 import CustomAudioPlayer from './AudioPlayer.jsx';
 import PlayQueueView from './PlayQueueView.jsx';
-import { subsonicFetch, getRadioSeed } from '../api';
+import { subsonicFetch, getRadioSongs } from '../api';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
-import { getAuthToken } from '../utils/tokenUtils.js';
-import { orderSmartFadeQueue, smartFadeConfigured } from '../playback/smartFade';
+import { linkQueue, orderSmartFadeQueue, smartFadeConfigured, warmSmartFade } from '../playback/smartFade';
 
 function Dashboard({ onLogout, isAdmin, credentials }) {
     // Initialize navigation from localStorage or default to artists
@@ -48,11 +48,14 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
     const [mixMessage, setMixMessage] = useState('');
     const [isAudioPlaying, setIsAudioPlaying] = useState(false);
     const [smartFadeAvailable, setSmartFadeAvailable] = useState(false);
-    const [playbackStyle, setPlaybackStyle] = useState('normal');
+    const [smartFadeWanted, setSmartFadeWanted] = useState(() => localStorage.getItem('smartFade') !== 'off');
+    const [smartFadePaused, setSmartFadePaused] = useState(false);
     const [smartFadeOrder, setSmartFadeOrder] = useState(null);
+    const [smartFadeSkipped, setSmartFadeSkipped] = useState([]);
     const [smartFadeMessage, setSmartFadeMessage] = useState('');
-    const orderedQueue = useRef(null);
-    const orderRequest = useRef(null);
+    const smartFadeFailures = useRef(0);
+    const smartFadeWarm = useRef(false);
+    const freeQueue = useRef(null);
     const playerRef = useRef(null);
     
     const currentView = useMemo(() => navigation[navigation.length - 1], [navigation]);
@@ -90,62 +93,77 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         window.scrollTo(0, 0);
     }, []);
 
-    const setPlaybackMode = useCallback(mode => {
-        setPlaybackStyle(mode);
-        setSmartFadeMessage('');
-        if (mode === 'smart') {
-            setPlayMode('sequential');
-            setOriginalQueue([]);
-        } else {
-            orderRequest.current?.abort();
-            orderedQueue.current = null;
-            setSmartFadeOrder(null);
-        }
-    }, []);
+    const isSmartFadeEnabled = smartFadeWanted && !smartFadePaused;
+    const isSmartFadeOn = isSmartFadeEnabled && smartFadeAvailable;
 
-    const onSmartFadeError = useCallback(error => {
-        setPlaybackMode('normal');
-        setSmartFadeMessage(error.message || 'SmartFade could not load this track.');
-    }, [setPlaybackMode]);
+    const handleToggleSmartFade = useCallback(() => {
+        localStorage.setItem('smartFade', isSmartFadeEnabled ? 'off' : 'on');
+        setSmartFadeWanted(!isSmartFadeEnabled);
+        setSmartFadePaused(false);
+        setSmartFadeSkipped([]);
+        setSmartFadeMessage('');
+        smartFadeFailures.current = 0;
+    }, [isSmartFadeEnabled]);
 
     useEffect(() => {
-        if (playbackStyle !== 'smart') return;
-        if (!smartFadeAvailable) {
-            setPlaybackMode('normal');
-            return;
-        }
-        if (!playQueue.length || orderedQueue.current === playQueue) return;
+        if (!smartFadePaused) setSmartFadeMessage('');
+    }, [currentSong, smartFadePaused]);
 
+    useEffect(() => {
+        if (!isSmartFadeOn || (smartFadeOrder?.queue === playQueue && smartFadeOrder.from <= currentTrackIndex)) return;
         const upcoming = playQueue.slice(currentTrackIndex);
-        if (!upcoming.length) return;
+        if (upcoming.length < 2) return;
+        if (!smartFadeWarm.current) {
+            smartFadeWarm.current = true;
+            warmSmartFade();
+        }
         const controller = new AbortController();
-        orderRequest.current = controller;
-        setSmartFadeMessage('Preparing SmartFade order…');
-        orderSmartFadeQueue(upcoming, controller.signal).then(result => {
-            if (controller.signal.aborted) return;
-            const ordered = [...playQueue.slice(0, currentTrackIndex), ...result.map(entry => entry.song)];
-            const cues = [...Array(currentTrackIndex).fill(null), ...result.map(entry => entry.cue)];
-            orderedQueue.current = ordered;
-            setSmartFadeOrder({ queue: ordered, cues });
-            setPlayQueue(current => current === playQueue ? ordered : current);
-            setSmartFadeMessage('');
+        const keepOrder = freeQueue.current !== playQueue;
+        const applyOrder = entries => {
+            const queue = keepOrder ? playQueue : [...playQueue.slice(0, currentTrackIndex), ...entries.map(entry => entry.song)];
+            setSmartFadeOrder({ queue, from: currentTrackIndex, links: linkQueue(entries) });
+            setPlayQueue(current => current === playQueue ? queue : current);
+        };
+        orderSmartFadeQueue(upcoming, controller.signal, keepOrder).then(entries => {
+            if (!controller.signal.aborted) applyOrder(entries);
         }).catch(error => {
-            if (!controller.signal.aborted) onSmartFadeError(error);
+            if (controller.signal.aborted) return;
+            console.warn('Smart Fade could not prepare the queue:', error);
+            applyOrder(upcoming.map(song => ({ song, cue: null })));
+            setSmartFadeMessage('Smart Fade could not prepare this queue: it plays with the default crossfade.');
         });
         return () => controller.abort();
-    }, [playbackStyle, smartFadeAvailable, playQueue, currentTrackIndex, setPlaybackMode, onSmartFadeError]);
+    }, [isSmartFadeOn, smartFadeOrder, playQueue, currentTrackIndex]);
 
-    const smartFadeTrack = index => {
-        const song = playQueue[index];
-        return song ? {
-            song, index, key: JSON.stringify([index, song.id]),
-            cue: smartFadeOrder?.queue === playQueue ? smartFadeOrder.cues[index] : null,
-        } : null;
-    };
+    const smartFadeTrack = useMemo(() => {
+        if (!isSmartFadeOn || !currentSong || smartFadeSkipped.includes(currentSong)) return null;
+        return { song: currentSong, cue: smartFadeOrder?.links.get(currentSong)?.cue || null };
+    }, [isSmartFadeOn, currentSong, smartFadeOrder, smartFadeSkipped]);
+
+    const smartFadeNext = useMemo(() => {
+        const following = smartFadeOrder?.links.get(currentSong)?.following;
+        const isNext = following && following.song === playQueue[currentTrackIndex + 1];
+        return isNext && !smartFadeSkipped.includes(following.song) ? following : null;
+    }, [currentSong, playQueue, currentTrackIndex, smartFadeOrder, smartFadeSkipped]);
 
     const handleSmartFadeAdvance = useCallback(entry => {
-        if (playQueue[entry.index] === entry.song) setCurrentTrackIndex(entry.index);
+        const index = playQueue.indexOf(entry.song);
+        if (index >= 0) setCurrentTrackIndex(index);
     }, [playQueue]);
+
+    const handleSmartFadePlaying = useCallback(() => { smartFadeFailures.current = 0; }, []);
+
+    const handleSmartFadeError = useCallback((error, entry) => {
+        console.warn('Smart Fade could not play a song:', error);
+        smartFadeFailures.current += 1;
+        if (entry && smartFadeFailures.current < 2) {
+            setSmartFadeSkipped(songs => [...songs, entry.song]);
+            setSmartFadeMessage('This song plays without Smart Fade.');
+        } else {
+            setSmartFadePaused(true);
+            setSmartFadeMessage(`Smart Fade is off: ${error.message}`);
+        }
+    }, []);
 
     // Save navigation state to localStorage whenever it changes
     useEffect(() => {
@@ -167,8 +185,9 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
     }
 
     // --- Queue Management ---
-    const handlePlaySong = useCallback((song, songList) => {
+    const handlePlaySong = useCallback((song, songList, { arrange = false } = {}) => {
         const queue = songList || [song];
+        freeQueue.current = arrange ? queue : null;
         const songIndex = queue.findIndex(s => s.id === song.id);
         setPlayQueue(queue);
         setCurrentTrackIndex(songIndex >= 0 ? songIndex : 0);
@@ -244,46 +263,11 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         if (isLastSong && currentSong?._isRadioSong && currentSong?._radioId) {
             console.log('🔄 Last song of radio reached, fetching 200 more songs...');
             try {
-                // Fetch radio seed
-                const seed = await getRadioSeed(currentSong._radioId);
-                
-                // Parse seed_songs if it's a string
-                const items = typeof seed.seed_songs === 'string' 
-                    ? JSON.parse(seed.seed_songs) 
-                    : seed.seed_songs;
-                
-                // Run alchemy with the same parameters (using correct API structure)
-                const alchemyResponse = await fetch('/api/alchemy', {
-                    method: 'POST',
-                    headers: { 
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${getAuthToken()}`
-                    },
-                    body: JSON.stringify({
-                        items: items,  // Array of {id, op} objects
-                        n: 200,
-                        temperature: seed.temperature || 1.0,
-                        subtract_distance: seed.subtract_distance || 0.3
-                    })
-                });
-
-                if (alchemyResponse.ok) {
-                    const alchemyData = await alchemyResponse.json();
-                    
-                    // Map results to song objects with radio metadata
-                    const newSongs = (alchemyData.results || []).map(r => ({
-                        id: r.item_id || r.id || r.songId || '',
-                        title: r.title || r.name || '',
-                        artist: r.author || r.artist || r.creator || '',
-                        _radioId: currentSong._radioId,
-                        _radioName: currentSong._radioName,
-                        _isRadioSong: true
-                    }));
-
-                    // Replace queue with fresh songs (remove old, add new 200)
-                    setPlayQueue(newSongs);
-                    setCurrentTrackIndex(0); // Start from first new song
-                    console.log(`✅ Refreshed radio "${currentSong._radioName}" with ${newSongs.length} new songs`);
+                const { songs } = await getRadioSongs(currentSong._radioId, currentSong._radioName);
+                if (songs.length > 0) {
+                    freeQueue.current = songs;
+                    setPlayQueue(songs);
+                    setCurrentTrackIndex(0);
                     return;
                 }
             } catch (error) {
@@ -366,11 +350,12 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         setQueueViewOpen(false); // Close queue if it's open
         try {
             const data = await subsonicFetch('getSimilarSongs.view', { id: song.id, count: 20 });
+            if (data.status === 'failed') throw new Error(data.error?.message);
             let similarSongs = data.directory?.song || [];
             similarSongs = Array.isArray(similarSongs) ? similarSongs : [similarSongs].filter(Boolean);
 
             const newQueue = [song, ...similarSongs];
-            handlePlaySong(song, newQueue); 
+            handlePlaySong(song, newQueue, { arrange: true });
             
             handleNavigate({
                 page: 'songs',
@@ -380,8 +365,8 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
             setMixMessage('');
         } catch (error) {
             console.error("Failed to create Instant Mix:", error);
-            setMixMessage('Error creating Instant Mix.');
-            setTimeout(() => setMixMessage(''), 3000);
+            setMixMessage(error.message || 'Error creating Instant Mix.');
+            setTimeout(() => setMixMessage(''), 6000);
         }
     };
 
@@ -457,6 +442,7 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
 					<div className="hidden md:flex items-center space-x-1 lg:space-x-2">
 																		<NavLink page="songs" title="Songs">Songs</NavLink>
 						<NavLink page="text-search" title="Text Search" disabled={!audioMuseUrl}>Text Search</NavLink>
+						<NavLink page="recording-search" title="Search by Recording" disabled={!audioMuseUrl}>Recording</NavLink>
 						<NavLink page="radio" title="Radio" disabled={!audioMuseUrl}>Radio</NavLink>
 						<NavLink page="map" title="Map" disabled={!audioMuseUrl}>Map</NavLink>
 						<NavLink page="playlists" title="Playlists">Playlists</NavLink>
@@ -504,6 +490,7 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
 					<div className="md:hidden px-4 pt-2 pb-4 space-y-2 border-t border-dark-600 bg-dark-750 animate-slide-up">
 																		<NavLink page="songs" title="Songs">Songs</NavLink>
 						<NavLink page="text-search" title="Text Search" disabled={!audioMuseUrl}>Text Search</NavLink>
+						<NavLink page="recording-search" title="Search by Recording" disabled={!audioMuseUrl}>Recording</NavLink>
 						<NavLink page="radio" title="Radio" disabled={!audioMuseUrl}>Radio</NavLink>
 						<NavLink page="map" title="Map" disabled={!audioMuseUrl}>Map</NavLink>
 						<NavLink page="playlists" title="Playlists">Playlists</NavLink>
@@ -542,8 +529,9 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
                     {currentView.page === 'songs' && <Songs credentials={credentials} filter={currentView.filter} onPlay={handlePlaySong} onTogglePlayPause={handleTogglePlayPause} onAddToQueue={handleAddToQueue} onRemoveFromQueue={handleRemoveSongById} playQueue={playQueue} currentSong={currentSong} isAudioPlaying={isAudioPlaying} onNavigate={handleNavigate} audioMuseUrl={audioMuseUrl} onInstantMix={handleInstantMix} onAddToPlaylist={setSelectedSongForPlaylist} />}
                     {currentView.page === 'playlists' && <Playlists credentials={credentials} isAdmin={isAdmin} onNavigate={handleNavigate} />}
                     {currentView.page === 'text-search' && <TextSongSearch onNavigate={handleNavigate} />}
+                    {currentView.page === 'recording-search' && <RecordingSearch onNavigate={handleNavigate} onPlay={handlePlaySong} onAddToQueue={handleAddToQueue} onRecord={() => isAudioPlaying && handleTogglePlayPause()} />}
                     {currentView.page === 'radio' && <RadioPage onNavigate={handleNavigate} onAddToQueue={handleAddToQueue} onPlay={handlePlaySong} />}
-                    {currentView.page === 'map' && <Map onNavigate={handleNavigate} onAddToQueue={handleAddToQueue} onPlay={handlePlaySong} onRemoveFromQueue={handleRemoveFromQueue} onClearQueue={handleClearQueue} playQueue={playQueue} />}
+                    {currentView.page === 'map' && <Map onNavigate={handleNavigate} onAddToQueue={handleAddToQueue} onPlay={handlePlaySong} />}
                     {currentView.page === 'admin' && isAdmin && <AdminPanel onConfigChange={fetchConfig} />}
                     {currentView.page === 'settings' && <UserSettings credentials={credentials} />}
 				</main>
@@ -552,14 +540,13 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
                 ref={playerRef}
                 song={currentSong}
                 onPlayingChange={setIsAudioPlaying}
-                smartFadeAvailable={smartFadeAvailable}
-                playbackStyle={playbackStyle}
-                onPlaybackStyleChange={setPlaybackMode}
+                smartFadeOn={isSmartFadeOn}
                 smartFadeMessage={smartFadeMessage}
-                smartFadeTrack={playbackStyle === 'smart' && smartFadeOrder ? smartFadeTrack(currentTrackIndex) : null}
-                smartFadeNext={smartFadeTrack(currentTrackIndex + 1)}
+                smartFadeTrack={smartFadeTrack}
+                smartFadeNext={smartFadeNext}
                 onSmartFadeAdvance={handleSmartFadeAdvance}
-                onSmartFadeError={onSmartFadeError}
+                onSmartFadeError={handleSmartFadeError}
+                onSmartFadePlaying={handleSmartFadePlaying}
                 onPlayNext={handlePlayNext}
                 onPlayPrevious={handlePlayPrevious}
                 onEnded={handlePlayNext}
@@ -585,6 +572,9 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
                 onClearQueue={handleClearQueue}
                 onReorder={handleReorderQueue}
                 onCreateSongPath={handleCreateSongPath}
+                smartFadeAvailable={smartFadeAvailable}
+                smartFadeEnabled={isSmartFadeEnabled}
+                onToggleSmartFade={handleToggleSmartFade}
             />
             {selectedSongForPlaylist && (
                 <AddToPlaylistModal

@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { getRadios, getRadioSeed, deleteRadio, updateRadioName } from '../api';
-import { getAuthToken } from '../utils/tokenUtils.js';
-export default function Radio({ onNavigate, onAddToQueue, onPlay, onSwitchToCreate }) {
+import { getRadios, getRadioSongs, deleteRadio, updateRadioName } from '../api';
+import { VOCAL_MODES } from './InstrumentalFilter.jsx';
+
+export default function Radio({ onNavigate, onAddToQueue, onPlay, onSwitchToCreate, onEdit }) {
   const [radios, setRadios] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [note, setNote] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [editingName, setEditingName] = useState('');
   const [playingRadio, setPlayingRadio] = useState(null);
@@ -28,57 +30,18 @@ export default function Radio({ onNavigate, onAddToQueue, onPlay, onSwitchToCrea
   const handlePlayRadio = async (radio) => {
     setPlayingRadio(radio.id);
     setError('');
+    setNote('');
 
     try {
-      // Get the radio seed configuration
-      const seedData = await getRadioSeed(radio.id);
-      
-      // Parse seed songs
-      const items = JSON.parse(seedData.seed_songs);
-
-      // Run alchemy with n=200
-      const alchemyPayload = {
-        items,
-        n: 200,
-        temperature: seedData.temperature,
-        subtract_distance: seedData.subtract_distance
-      };
-
-      const response = await fetch('/api/alchemy', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${getAuthToken()}`
-        },
-        body: JSON.stringify(alchemyPayload)
-      });
-
-      const data = await response.json();
-      
-      if (!response.ok || data.error) {
-        setError(data.error || 'Failed to generate radio playlist');
-        setPlayingRadio(null);
-        return;
+      const { songs, notes } = await getRadioSongs(radio.id, radio.name);
+      if (songs.length > 0) {
+        onPlay(songs[0], songs, { arrange: true });
+        setNote(notes.join(' '));
+      } else {
+        setError(`No songs qualify for "${radio.name}". Edit its items or its filter.`);
       }
-
-      // Map results to song objects
-      const mapped = (data.results || []).map(r => ({
-        id: r.item_id || r.id || r.songId || '',
-        title: r.title || r.name || '',
-        artist: r.author || r.artist || r.creator || '',
-        // Store radio metadata for auto-rerun
-        _radioId: radio.id,
-        _radioName: radio.name,
-        _isRadioSong: true
-      }));
-
-      // Play the first song directly and add rest to queue
-      if (mapped.length > 0 && onPlay) {
-        onPlay(mapped[0], mapped);
-      }
-
     } catch (err) {
-      setError('Failed to start radio');
+      setError(err.message);
       console.error(err);
     }
     setPlayingRadio(null);
@@ -157,6 +120,8 @@ export default function Radio({ onNavigate, onAddToQueue, onPlay, onSwitchToCrea
         </div>
       )}
 
+      {note && <p role="status" className="mb-6 text-sm text-gray-300">{note}</p>}
+
       {/* Radio Grid */}
       {radios.length === 0 ? (
         <div className="text-center py-16">
@@ -222,6 +187,9 @@ export default function Radio({ onNavigate, onAddToQueue, onPlay, onSwitchToCrea
               {/* Metadata */}
               <div className="text-xs text-gray-400 text-center mb-4 space-y-1">
                 <div>Temperature: {radio.temperature.toFixed(1)}</div>
+                {radio.vocal_mode !== 'mixed' && (
+                  <div>Instrumental: {VOCAL_MODES.find(([mode]) => mode === radio.vocal_mode)?.[1]}</div>
+                )}
                 <div className="text-gray-500">
                   {new Date(radio.created_at).toLocaleDateString()}
                 </div>
@@ -252,7 +220,13 @@ export default function Radio({ onNavigate, onAddToQueue, onPlay, onSwitchToCrea
                   )}
                 </button>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => onEdit(radio)}
+                    className="w-full bg-gray-700 hover:bg-gray-600 text-gray-300 py-2 px-3 rounded-lg transition-all text-sm"
+                  >
+                    Edit items and settings
+                  </button>
                   <button
                     onClick={() => handleStartEdit(radio)}
                     className="flex-1 bg-gray-700 hover:bg-gray-600 text-gray-300 py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1 text-sm"

@@ -55,6 +55,8 @@ The first login can be done with:
 The configuration needed is go in the admin tab and:
 * add the path of the song, and start the scanning, depending from the size of the library could takes several minutes. This is just to add the  song to the mediaserver
 * configure the path of `AudioMuse-AI` (the core contianer)
+* if `AudioMuse-AI` manages more than one music server, select the name that this one has there (the `AUDIOMUSE_AI_SERVER` environment variable does the same and wins over the setting)
+* optionally choose which search is used for similar songs: MusiCNN (default), DCLAP, Hyperbolic or SemGrove
 
 After both of this point done, you can start the Sonic Analysis directly from the Music Server, after the analysis is completed you can run the integrated Sonic Analysis function that now are:
 * Instan mix for both Artist and Song
@@ -63,6 +65,8 @@ After both of this point done, you can start the Sonic Analysis directly from th
 * Music Map
 * Song Alchemy
 * Text Search
+* Search by Recording (the browser microphone needs HTTPS, uploading a clip works everywhere)
+* Smart Fade
 
 **IMPORTANT:** This is a Open Subsonic API compliant server, so you need to configure AudioMuse-AI with the **navidrome** deployment, setting url, user and password correctly.
 

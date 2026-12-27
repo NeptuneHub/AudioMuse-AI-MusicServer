@@ -6,13 +6,13 @@ import Hover from 'wavesurfer.js/dist/plugins/hover.esm.js';
 import Hls from 'hls.js';
 import './AudioPlayer.css';
 import { getAuthToken } from '../utils/tokenUtils.js';
-import { createSmartFadePlayer } from '../playback/smartFade';
+import { createSmartFadePlayer, playbackContext, unlockPlayback } from '../playback/smartFadePlayer';
 
 const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
     song, onEnded, credentials, onPlayNext, onPlayPrevious, hasQueue, onToggleQueueView,
     queueCount = 0, playMode = 'sequential', onTogglePlayMode, onPlayingChange,
-    smartFadeAvailable, playbackStyle, onPlaybackStyleChange, smartFadeTrack, smartFadeNext,
-    smartFadeMessage, onSmartFadeAdvance, onSmartFadeError,
+    smartFadeOn, smartFadeTrack, smartFadeNext, smartFadeMessage,
+    onSmartFadeAdvance, onSmartFadeError, onSmartFadePlaying,
 }, controlsRef) {
     const [audioSrc, setAudioSrc] = useState(null);
     const [isLoading, setIsLoading] = useState(false);
@@ -28,7 +28,6 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
     const seekingRef = useRef(false);
     const isDraggingRef = useRef(false);
     const previousSongIdRef = useRef(null);
-    const isMapSongRef = useRef(false); // Persist map song flag across effects
     const waveformRef = useRef(null);
     const waveformMobileRef = useRef(null);
     const wavesurferRef = useRef(null);
@@ -36,41 +35,35 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
     const seekDebounceRef = useRef(null);
     const isSeekingViaWaveformRef = useRef(false);
 
-    const smartAudioContext = useRef(null);
     const smartPlayer = useRef(null);
     const smartSnapshot = useRef({ position: 0, playing: false });
     const smartSongId = useRef(null);
     const initialSmart = useRef(null);
     const resumeNormal = useRef(null);
-    const playerCallbacks = useRef({ onSmartFadeAdvance, onSmartFadeError, onEnded });
+    const playerCallbacks = useRef({ onSmartFadeAdvance, onSmartFadeError, onSmartFadePlaying, onEnded });
     const isSmartFadeActive = Boolean(smartFadeTrack);
 
     useEffect(() => {
-        playerCallbacks.current = { onSmartFadeAdvance, onSmartFadeError, onEnded };
-    }, [onSmartFadeAdvance, onSmartFadeError, onEnded]);
+        playerCallbacks.current = { onSmartFadeAdvance, onSmartFadeError, onSmartFadePlaying, onEnded };
+    }, [onSmartFadeAdvance, onSmartFadeError, onSmartFadePlaying, onEnded]);
 
-    const changePlaybackStyle = event => {
-        const mode = event.target.value;
-        if (mode === 'smart') {
-            const Context = window.AudioContext || window.webkitAudioContext;
-            if (!Context) {
-                onSmartFadeError(new Error('This browser does not support SmartFade playback.'));
-                return;
-            }
-            try {
-                if (!smartAudioContext.current) smartAudioContext.current = new Context();
-                smartAudioContext.current.resume().catch(() => {});
-            } catch (error) {
-                onSmartFadeError(error);
-                return;
-            }
-        }
-        onPlaybackStyleChange(mode);
-    };
+    useEffect(() => {
+        if (!smartFadeOn) return;
+        const gestures = ['click', 'keydown', 'touchend'];
+        const release = () => gestures.forEach(name => document.removeEventListener(name, unlock, true));
+        const unlock = () => unlockPlayback().then(release).catch(error => console.warn('Smart Fade audio is not ready:', error));
+        gestures.forEach(name => document.addEventListener(name, unlock, true));
+        return release;
+    }, [smartFadeOn]);
 
     useEffect(() => {
         const audio = audioRef.current;
-        if (!isSmartFadeActive || !smartAudioContext.current || !audio) return;
+        if (!isSmartFadeActive || !audio) return;
+        const context = playbackContext();
+        if (!context) {
+            playerCallbacks.current.onSmartFadeError(new Error('This browser does not support Smart Fade.'));
+            return;
+        }
         initialSmart.current = {
             songId: previousSongIdRef.current,
             position: audio.currentTime,
@@ -81,13 +74,14 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
         hlsRef.current = null;
         setAudioSrc(null);
         setError(false);
-        const player = createSmartFadePlayer(smartAudioContext.current, {
+        const player = createSmartFadePlayer(context, {
             onUpdate: update => {
                 smartSnapshot.current = update;
                 setIsPlaying(update.playing);
                 setIsLoading(update.loading);
                 setCurrentTime(update.position);
                 if (update.duration > 0) setDuration(update.duration);
+                if (update.playing && !update.loading) playerCallbacks.current.onSmartFadePlaying();
             },
             onAdvance: entry => {
                 smartSongId.current = entry.song.id;
@@ -97,7 +91,7 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
                 setIsPlaying(false);
                 playerCallbacks.current.onEnded();
             },
-            onError: error => playerCallbacks.current.onSmartFadeError(error),
+            onError: (error, entry) => playerCallbacks.current.onSmartFadeError(error, entry),
         });
         smartPlayer.current = player;
         return () => {
@@ -111,16 +105,10 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
         if (!smartFadeTrack || !smartPlayer.current) return;
         const initial = initialSmart.current?.songId === smartFadeTrack.song.id ? initialSmart.current : null;
         initialSmart.current = null;
-        const fromMap = window._mapAddedSong;
-        if (fromMap) window._mapAddedSong = false;
+        if (smartSongId.current !== smartFadeTrack.song.id) setDuration(smartFadeTrack.song.duration || 0);
         smartSongId.current = smartFadeTrack.song.id;
-        setDuration(smartFadeTrack.cue?.duration_seconds || smartFadeTrack.song.duration || 0);
-        smartPlayer.current.load(smartFadeTrack, smartFadeNext, initial?.position, initial?.playing ?? !fromMap);
+        smartPlayer.current.load(smartFadeTrack, smartFadeNext, initial?.position, initial?.playing);
     }, [smartFadeTrack, smartFadeNext]);
-
-    useEffect(() => () => {
-        smartAudioContext.current?.close().catch(() => {});
-    }, []);
 
     useEffect(() => { onPlayingChange(isPlaying); }, [isPlaying, onPlayingChange]);
 
@@ -193,15 +181,6 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
         
         if (isNewSong) {
             console.log('🎵 NEW SONG:', song.title, '(id:', song.id, ')');
-            
-            // CRITICAL: Capture map flag into ref BEFORE any async operations
-            if (window._mapAddedSong) {
-                console.log('🗺️ Map song detected at song change - setting up without auto-play');
-                isMapSongRef.current = true; // Store in ref for persistence
-                window._mapAddedSong = false; // Clear global flag
-            } else {
-                isMapSongRef.current = false; // Normal song, should auto-play
-            }
             
             // Reset current time ONLY for new songs
             setCurrentTime(0);
@@ -319,16 +298,8 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
                         hls.on(Hls.Events.MANIFEST_PARSED, () => {
                             if (signal.aborted) return;
                             console.log('📺 HLS manifest parsed, ready to play');
-                            console.log('📺 Checking isMapSong flag:', isMapSongRef.current);
                             setError(false);
                             setIsLoading(false);
-                            
-                            // Check if this song was added from Map - if so, don't auto-play
-                            if (isMapSongRef.current) {
-                                console.log('📺 Map song detected - skipping HLS auto-play');
-                                isMapSongRef.current = false; // Reset for next song
-                                return;
-                            }
                             
                             // Auto-play when song loads
                             if (audioRef.current) {
@@ -756,14 +727,6 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
                 playPromiseRef.current = null;
             }
 
-            // Check if this song was added from Map - if so, don't auto-play
-            if (isMapSongRef.current) {
-                console.log('Map song detected in audioSrc effect - skipping auto-play');
-                console.log('audioSrc effect - Checking isMapSong flag:', isMapSongRef.current);
-                isMapSongRef.current = false; // Reset for next song
-                return;
-            }
-            
             // Store the play promise and handle it properly
             playPromiseRef.current = audioRef.current.play();
             playPromiseRef.current
@@ -947,8 +910,7 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
                                 }
                                 
                                 // NOTE: Don't auto-play here! The audioSrc effect handles auto-play logic
-                                // (including checking for map songs). This event can fire multiple times
-                                // and would bypass the map song check.
+                                // and this event can fire multiple times.
                             }}
                             style={{ display: 'none' }}
                         />
@@ -1064,19 +1026,8 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
 
                     {/* Right Controls Group - Play Mode & Queue Buttons - Compact on mobile */}
                     <div className="flex-shrink-0 flex items-center gap-0.5 sm:gap-2">
-                        {smartFadeAvailable && (
-                            <select
-                                aria-label="Playback mode"
-                                className="rounded bg-dark-800 px-1 py-1 text-[10px] text-gray-200 sm:px-2 sm:text-sm"
-                                value={playbackStyle}
-                                onChange={changePlaybackStyle}
-                            >
-                                <option value="normal">Normal</option>
-                                <option value="smart">SmartFade</option>
-                            </select>
-                        )}
                         {/* Play Mode Button */}
-                        {playbackStyle !== 'smart' && <button
+                        <button
                             onClick={onTogglePlayMode}
                             className={`p-1 sm:p-2.5 rounded-lg transition-all ${
                                 playMode === 'sequential' ? 'text-gray-400 hover:text-white hover:bg-dark-700' :
@@ -1098,7 +1049,7 @@ const CustomAudioPlayer = forwardRef(function CustomAudioPlayer({
                                     <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd"></path>
                                 </svg>
                             )}
-                        </button>}
+                        </button>
 
                         {/* Queue Button with badge */}
                         <button 

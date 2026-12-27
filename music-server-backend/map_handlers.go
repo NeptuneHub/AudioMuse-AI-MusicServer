@@ -16,24 +16,17 @@ func MapHandler(c *gin.Context) {
 		return
 	}
 
-	body, statusCode, err := audioMuseClient.GetMap(c.Request.Context(), c.Request.URL.Query())
-	if err == ErrAudioMuse401 {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AudioMuse-AI authentication failed. Please configure API token in Admin settings."})
-		return
-	}
-	if err != nil {
-		log.Printf("Error calling AudioMuse-AI /api/map: %v", err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to contact AudioMuse-AI Core"})
-		return
-	}
-
 	// Set explicit no-cache headers to prevent ANY caching
 	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 	c.Header("Pragma", "no-cache")
 	c.Header("Expires", "0")
 
-	// Return the response directly without caching
-	c.Data(statusCode, "application/json", body)
+	audioMuseClient.ProxyGin(c, http.MethodGet, "/api/map", "Content-Encoding", "Content-Length", "Vary")
+}
+
+// MapPathHandler proxies GET /api/map/path to the core song path, which carries the map position of each song
+func MapPathHandler(c *gin.Context) {
+	audioMuseClient.ProxyGin(c, http.MethodGet, "/api/find_path")
 }
 
 // VoyagerSearchTracksHandler proxies search requests for the map UI's autocomplete

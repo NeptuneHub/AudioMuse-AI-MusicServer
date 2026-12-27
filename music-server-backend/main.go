@@ -255,6 +255,7 @@ func main() {
 			adminRoutes.GET("/browse", browseFiles)
 			adminRoutes.POST("/scan/cancel", cancelAdminScan)
 			adminRoutes.POST("/scan/rescan", rescanAllLibraries)
+			adminRoutes.GET("/audiomuse/servers", coreServersHandler)
 		}
 		// Discovery views (authenticated)
 		v1.GET("/counts", AuthMiddleware(), getMusicCounts)
@@ -264,9 +265,13 @@ func main() {
 		v1.GET("/debug/songs", AuthMiddleware(), debugSongsHandler)
 		smartFade := v1.Group("/smart-fade", AuthMiddleware())
 		smartFade.GET("", smartFadeAvailability)
+		smartFade.POST("/warmup", smartFadeWarmup)
 		smartFade.POST("/order", smartFadeOrder)
 		smartFade.GET("/transition", smartFadeTransition)
 		smartFade.GET("/audio/:id", smartFadeAudio)
+		recording := v1.Group("/recording", AuthMiddleware())
+		recording.POST("/search", recordingSearchHandler)
+		recording.POST("/warmup", recordingWarmupHandler)
 	}
 
 	// Admin-protected cleaning endpoint that proxies to AudioMuse-AI
@@ -275,6 +280,8 @@ func main() {
 	// Alchemy endpoints — require authentication (available to any authenticated user)
 	r.POST("/api/alchemy", AuthMiddleware(), AlchemyHandler)
 	r.GET("/api/alchemy/search_artists", AuthMiddleware(), SearchArtistsHandler)
+	r.GET("/api/alchemy/moods", AuthMiddleware(), alchemyMoodsHandler)
+	r.GET("/api/alchemy/anchors", AuthMiddleware(), alchemyAnchorsHandler)
 
 	// Radio endpoints (authenticated)
 	r.POST("/api/radios", AuthMiddleware(), createRadioHandler)
@@ -282,9 +289,11 @@ func main() {
 	r.GET("/api/radios/:id/seed", AuthMiddleware(), getRadioSeedHandler)
 	r.DELETE("/api/radios/:id", AuthMiddleware(), deleteRadioHandler)
 	r.PUT("/api/radios/:id/name", AuthMiddleware(), updateRadioNameHandler)
+	r.PUT("/api/radios/:id", AuthMiddleware(), updateRadioHandler)
 
 	// Map and voyager proxy endpoints (authenticated)
 	r.GET("/api/map", AuthMiddleware(), MapHandler)
+	r.GET("/api/map/path", AuthMiddleware(), MapPathHandler)
 	r.GET("/api/voyager/search_tracks", AuthMiddleware(), VoyagerSearchTracksHandler)
 	r.POST("/api/map/create_playlist", AuthMiddleware(), MapCreatePlaylistHandler)
 
@@ -980,6 +989,7 @@ func initDB() {
 		seed_songs TEXT NOT NULL,
 		temperature REAL NOT NULL DEFAULT 1.0,
 		subtract_distance REAL NOT NULL DEFAULT 0.3,
+		vocal_mode TEXT NOT NULL DEFAULT 'mixed',
 		created_at TEXT NOT NULL,
 		updated_at TEXT NOT NULL,
 		FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
