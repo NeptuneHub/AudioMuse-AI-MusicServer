@@ -1,6 +1,7 @@
 // Suggested path: music-server-frontend/src/components/MusicViews.jsx
 import React, { useState, useEffect, useRef } from 'react';
-import { subsonicFetch, starSong, unstarSong, getStarredSongs, getGenres, getMusicCounts, getRecentlyAdded, getMostPlayed, getRecentlyPlayed, getRadioSongs, getAudioMuseSimilarArtists } from '../api';
+import { subsonicFetch, starSong, unstarSong, getStarredSongs, getGenres, getMusicCounts, getRecentlyAdded, getMostPlayed, getRecentlyPlayed, getRadioSongs, getAudioMuseSimilarArtists, getSimilarSongs } from '../api';
+import InstrumentalFilter from './InstrumentalFilter.jsx';
 const formatDate = (isoString) => {
     if (!isoString) return 'Never';
     try {
@@ -143,7 +144,7 @@ export const AddToPlaylistModal = ({ song, credentials, onClose, onAdded }) => {
 };
 
 
-export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQueue, onRemoveFromQueue, playQueue = [], currentSong, isAudioPlaying = false, onNavigate, audioMuseUrl, onInstantMix, onAddToPlaylist }) {
+export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQueue, onRemoveFromQueue, playQueue = [], currentSong, isAudioPlaying = false, onNavigate, audioMuseUrl, onInstantMix, onChangeMix, canFilterMix, onAddToPlaylist }) {
     const [songs, setSongs] = useState([]);
     const [allSongs, setAllSongs] = useState([]); // All loaded songs from backend
     const [searchTerm, setSearchTerm] = useState('');
@@ -408,17 +409,13 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
                     return;
                 }
 
-                // Priority 2: Load cached data if available
-                let baseList = allSongs;
-                if (baseList.length === 0 && !searchTerm) {
+                // Priority 2: Load the list of the current view
+                let baseList = [];
+                if (!searchTerm) {
                     let songList = [];
                     if (filter?.preloadedSongs) songList = filter.preloadedSongs;
-                    else if (filter?.type === 'clap-search' && filter?.results) {
-                        songList = filter.results;
-                    } else if (filter?.similarToSongId) {
-                        const data = await subsonicFetch('getSimilarSongs.view', { id: filter.similarToSongId, count: PAGE_SIZE });
-                        if (data.status === 'failed') throw new Error(data.error?.message);
-                        songList = data.directory?.song || [];
+                    else if (filter?.similarToSongId) {
+                        songList = await getSimilarSongs(filter.similarToSongId, PAGE_SIZE);
                     } else if (filter) {
                         const endpoint = filter.albumId ? 'getAlbum.view' : 'getPlaylist.view';
                         const idParam = filter.albumId || filter.playlistId;
@@ -461,7 +458,7 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
 
         load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [offset, filter, searchTerm, selectedGenre, credentials?.username, discoveryView, isStarredFilter]);
+    }, [offset, filter, searchTerm, selectedGenre, credentials?.username, discoveryView, isStarredFilter, refreshKey]);
 
 
     // Infinite scroll observer for "All Songs" view
@@ -496,7 +493,7 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
         if (listToPlay.length > 0) {
             // Refresh queue and start playing (even if paused)
             onPlay(listToPlay[0], listToPlay, {
-                arrange: Boolean(filter?.arrange || filter?.similarToSongId || isRadioView || filter?.type === 'clap-search'),
+                arrange: Boolean(filter?.arrange || filter?.similarToSongId || isRadioView),
             });
         }
     };
@@ -889,7 +886,12 @@ export function Songs({ credentials, filter, onPlay, onTogglePlayPause, onAddToQ
                     </svg>
                     Starred Songs
                 </button>
+                {filter?.mix && (canFilterMix || !filter.mix.song) && (
+                    <InstrumentalFilter value={filter.mix.vocalMode} onChange={mode => onChangeMix(filter.mix, mode)} />
+                )}
             </div>
+
+            {filter?.note && <p role="status" className="mb-6 text-sm text-yellow-300">{filter.note}</p>}
 
             {/* Empty States */}
             {!isLoading && songs.length === 0 && (searchTerm || filter || isStarredFilter) && (

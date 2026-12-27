@@ -20,7 +20,7 @@ function loadLibrary() {
     if (!library) {
         library = new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = `${process.env.PUBLIC_URL}/vendor/regl-scatterplot-1.16.0.min.js`;
+            script.src = '/vendor/regl-scatterplot-1.16.0.min.js';
             script.onload = resolve;
             script.onerror = () => {
                 library = null;

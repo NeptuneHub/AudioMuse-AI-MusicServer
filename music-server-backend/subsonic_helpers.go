@@ -95,8 +95,18 @@ func subsonicRespond(c *gin.Context, response SubsonicResponse) {
 			bodyMap["libraryPaths"] = body
 		case *SubsonicMusicFolders:
 			bodyMap["musicFolders"] = body
-		case *OpenSubsonicExtensions:
-			bodyMap["openSubsonicExtensions"] = body.Extensions // Directly embed the slice
+		case OpenSubsonicExtensions:
+			bodyMap["openSubsonicExtensions"] = body
+		case SonicMatches:
+			bodyMap["sonicMatch"] = body
+		case *SubsonicSimilarSongs:
+			bodyMap["similarSongs"] = body
+		case *SubsonicSimilarSongs2:
+			bodyMap["similarSongs2"] = body
+		case *SubsonicTopSongs:
+			bodyMap["topSongs"] = body
+		case *SubsonicAlbumInfo:
+			bodyMap["albumInfo"] = body
 		case *ApiKeyResponse:
 			bodyMap["apiKey"] = body
 		case *SubsonicSongWrapper:

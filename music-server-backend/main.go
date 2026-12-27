@@ -218,6 +218,8 @@ func main() {
 		subsonicCompatibilityHandler(subsonic, "GET", "/getSimilarSongs", subsonicGetSimilarSongs)
 		subsonicCompatibilityHandler(subsonic, "GET", "/getSongPath", subsonicGetSongPath)
 		subsonicCompatibilityHandler(subsonic, "GET", "/getSonicFingerprint", subsonicGetSonicFingerprint)
+		subsonicCompatibilityHandler(subsonic, "GET", "/getSonicSimilarTracks", subsonicGetSonicSimilarTracks)
+		subsonicCompatibilityHandler(subsonic, "GET", "/findSonicPath", subsonicFindSonicPath)
 
 		// Star/Unstar functionality
 		subsonicCompatibilityHandler(subsonic, "GET", "/star", subsonicStar)
@@ -300,9 +302,12 @@ func main() {
 	// CLAP search endpoints (authenticated)
 	r.POST("/api/clap/search", AuthMiddleware(), clapSearchHandler)
 	r.GET("/api/clap/top_queries", AuthMiddleware(), clapTopQueriesHandler)
+	r.GET("/api/clap/concepts", AuthMiddleware(), searchConceptsHandler)
 
 	// Semantic search endpoints (authenticated)
 	r.POST("/api/semantic-search", AuthMiddleware(), semanticSearchHandler)
+	r.GET("/api/lyrics/axes", AuthMiddleware(), lyricsThemesHandler)
+	r.POST("/api/lyrics/search/axes", AuthMiddleware(), lyricsThemeSearchHandler)
 
 	// Serve static files from React build
 	buildDir := getEnv("FRONTEND_BUILD_DIR", "/app/music-server-frontend/build")
@@ -967,6 +972,10 @@ func initDB() {
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_play_history_user_played ON play_history (user_id, played_at DESC);`)
 	if err != nil {
 		log.Fatalf("Failed to create play_history index: %v", err)
+	}
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_play_history_user_song ON play_history (user_id, song_id, played_at)`)
+	if err != nil {
+		log.Fatalf("Failed to create play_history song index: %v", err)
 	}
 
 	// Create transcoding_settings table (matches migration)

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { searchByRecording, warmRecordingSearch } from '../api';
 import { recordClip, recordingNotice } from '../playback/recorder';
+import InstrumentalFilter from './InstrumentalFilter.jsx';
 
 const SECONDS = 20;
 const RESULTS = 50;
@@ -17,6 +18,8 @@ export default function RecordingSearch({ onNavigate, onPlay, onAddToQueue, onRe
   const [searching, setSearching] = useState('');
   const [error, setError] = useState('');
   const [answer, setAnswer] = useState(null);
+  const [vocalMode, setVocalMode] = useState('mixed');
+  const clipRef = useRef(null);
   const stopRef = useRef(null);
   const runRef = useRef(null);
   const notice = recordingNotice();
@@ -30,7 +33,8 @@ export default function RecordingSearch({ onNavigate, onPlay, onAddToQueue, onRe
     };
   }, []);
 
-  const search = async (clip) => {
+  const search = async (clip, mode = vocalMode) => {
+    clipRef.current = clip;
     runRef.current?.abort();
     const run = new AbortController();
     runRef.current = run;
@@ -38,7 +42,7 @@ export default function RecordingSearch({ onNavigate, onPlay, onAddToQueue, onRe
     setAnswer(null);
     setSearching(clip.name);
     try {
-      const found = await searchByRecording(clip, RESULTS, run.signal);
+      const found = await searchByRecording(clip, RESULTS, run.signal, mode);
       if (!run.signal.aborted) setAnswer(found);
     } catch (problem) {
       if (!run.signal.aborted) setError(problem.message);
@@ -75,6 +79,11 @@ export default function RecordingSearch({ onNavigate, onPlay, onAddToQueue, onRe
     if (file) search(file);
   };
 
+  const changeVocalMode = (mode) => {
+    setVocalMode(mode);
+    if (clipRef.current && !recording) search(clipRef.current, mode);
+  };
+
   const songs = answer?.songs || [];
   const identified = songs.filter(song => song.identified).length;
 
@@ -105,12 +114,15 @@ export default function RecordingSearch({ onNavigate, onPlay, onAddToQueue, onRe
             </label>
           )}
         </div>
+        <div className="mt-4">
+          <InstrumentalFilter value={vocalMode} onChange={changeVocalMode} />
+        </div>
         {notice && <p className="mt-4 text-sm text-gray-400">{notice}</p>}
         {searching && <p role="status" className="mt-4 text-accent-400 break-words">Listening to {searching}...</p>}
         {error && <p role="alert" className="mt-4 p-3 bg-red-500/10 border border-red-500/50 rounded-lg text-red-400">{error}</p>}
       </div>
 
-      {answer && songs.length === 0 && <p className="text-gray-400 text-center">No songs found for this clip.</p>}
+      {answer && songs.length === 0 && <p className="text-gray-400 text-center">No songs found for this clip{vocalMode === 'mixed' ? '' : ' with this Instrumental filter'}.</p>}
 
       {songs.length > 0 && (
         <section className="bg-dark-700 rounded-xl p-3 sm:p-6 shadow-xl border border-dark-600">

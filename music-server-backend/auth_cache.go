@@ -61,6 +61,12 @@ func authCacheStore(username, credential string, u User) {
 	authCacheMu.Unlock()
 }
 
+func authCacheForget(username, credential string) {
+	authCacheMu.Lock()
+	delete(authCacheMap, authCacheKey(username, credential))
+	authCacheMu.Unlock()
+}
+
 // invalidateAuthCache clears all cached credentials (e.g. after a password change).
 func invalidateAuthCache() {
 	authCacheMu.Lock()

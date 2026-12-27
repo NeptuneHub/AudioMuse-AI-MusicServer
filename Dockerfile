@@ -7,7 +7,7 @@ WORKDIR /src
 COPY . ./AudioMuse-AI-MusicServer
 
 # STAGE 2: Build Go Backend for Music Server
-FROM golang:1.25-bookworm AS backend-builder
+FROM golang:1.27-bookworm AS backend-builder
 WORKDIR /src
 COPY --from=source-fetcher /src/AudioMuse-AI-MusicServer .
 WORKDIR /src/music-server-backend
@@ -17,25 +17,20 @@ RUN CGO_ENABLED=1 go build -tags "fts5" -o music-server .
 
 # STAGE 3: Build React Frontend for Music Server
 # Use bookworm to stay consistent with backend-builder and avoid libc mismatches
-FROM node:20-bookworm AS frontend-builder
+FROM node:24-bookworm AS frontend-builder
 WORKDIR /src
 COPY --from=source-fetcher /src/AudioMuse-AI-MusicServer .
 WORKDIR /src/music-server-frontend
-ARG REACT_APP_API_URL
-ENV REACT_APP_API_URL=${REACT_APP_API_URL}
-# Linting is a dev-time concern; CRA's eslint chain is unmaintained and its
-# transitive releases have broken production builds before.
-ENV DISABLE_ESLINT_PLUGIN=true
 RUN npm ci
 RUN npm run build
 
 # STAGE 4: Final runtime image
 # runtime must have at least the same libc version as the Go build stage
-FROM node:20-bookworm
+FROM node:24-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install system dependencies and a lightweight static server for the frontend
+# Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     supervisor \
     sqlite3 \
@@ -43,9 +38,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
-
-# Install 'serve' globally to serve the built frontend
-RUN npm install -g serve@14.1.2
 
 # Create application directory
 WORKDIR /app

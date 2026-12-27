@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -29,7 +30,11 @@ func recordingSearchHandler(c *gin.Context) {
 		log.Printf("Could not extend the recording answer time: %v", err)
 	}
 
-	body, status, err := audioMuseClient.PostUpload(c.Request.Context(), smartFadeCorePath+"/search",
+	query := url.Values{}
+	if mode := instrumentalFilter(c.Query("vocal_mode")); mode != "" {
+		query.Set("vocal_mode", mode)
+	}
+	body, status, err := audioMuseClient.PostUpload(c.Request.Context(), smartFadeCorePath+"/search", query,
 		c.GetHeader("Content-Type"), c.Request.ContentLength, c.Request.Body)
 	if err == ErrAudioMuse401 {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AudioMuse-AI authentication failed. Please configure API token in Admin settings."})

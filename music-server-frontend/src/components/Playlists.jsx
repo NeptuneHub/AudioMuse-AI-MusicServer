@@ -1,6 +1,9 @@
 // Suggested path: music-server-frontend/src/components/Playlists.jsx
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { subsonicFetch, addSongsToPlaylist } from '../api';
+import { subsonicFetch, addSongsToPlaylist, getSonicFingerprint } from '../api';
+import InstrumentalFilter from './InstrumentalFilter.jsx';
+
+const FINGERPRINT_KIND = { mixed: '', instrumental_only: 'Instrumental ', vocals_only: 'Vocals ' };
 
 const Modal = ({ children, onClose }) => (
     <div className="fixed inset-0 bg-black bg-opacity-70 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
@@ -101,6 +104,7 @@ function Playlists({ credentials, isAdmin, onNavigate }) {
     const [isCreating, setIsCreating] = useState(false);
     const [successMessage, setSuccessMessage] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);
+    const [vocalMode, setVocalMode] = useState('mixed');
     const [playlistToDelete, setPlaylistToDelete] = useState(null);
     
     // use the shared subsonicFetch helper imported from ../api
@@ -177,16 +181,14 @@ function Playlists({ credentials, isAdmin, onNavigate }) {
         setSuccessMessage('Generating Sonic Fingerprint...');
         setIsGenerating(true);
         try {
-            const fingerprintData = await subsonicFetch('getSonicFingerprint.view');
-            const songs = fingerprintData.directory?.song ? (Array.isArray(fingerprintData.directory.song) ? fingerprintData.directory.song : [fingerprintData.directory.song]) : [];
-
+            const songs = await getSonicFingerprint(vocalMode);
             if (songs.length === 0) {
-                setSuccessMessage('Sonic Fingerprint generated an empty playlist.');
-                setIsGenerating(false);
-                return;
+                throw new Error(vocalMode === 'mixed'
+                    ? 'Your Sonic Fingerprint is made from the songs you play. Listen to some music first.'
+                    : 'No songs with this Instrumental filter.');
             }
 
-            const playlistName = `Sonic Fingerprint ${new Date().toLocaleDateString()}`;
+            const playlistName = `Sonic Fingerprint ${FINGERPRINT_KIND[vocalMode]}${new Date().toLocaleDateString()}`;
             await subsonicFetch('createPlaylist.view', { name: playlistName });
             
             const playlistsData = await subsonicFetch('getPlaylists.view');
@@ -216,6 +218,7 @@ function Playlists({ credentials, isAdmin, onNavigate }) {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
                 <h2 className="text-2xl font-bold text-white">Your Playlists</h2>
                 <div className="flex flex-wrap items-center gap-3">
+                    <InstrumentalFilter value={vocalMode} onChange={setVocalMode} />
                     <button 
                         onClick={handleCreateSonicFingerprintPlaylist} 
                         disabled={isGenerating} 

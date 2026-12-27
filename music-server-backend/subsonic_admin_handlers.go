@@ -188,17 +188,18 @@ func subsonicDeleteLibraryPath(c *gin.Context) {
 
 func subsonicGetConfiguration(c *gin.Context) {
 	user := c.MustGet("user").(User)
-	// Admins get full configuration. Non-admins may read only the audiomuse URL key.
+	// Admins get full configuration. Non-admins may read only the keys the AudioMuse features of the web page need.
 	if !user.IsAdmin {
-		// Return only the audiomuse_ai_core_url key (if present) so normal users can use AudioMuse features when configured.
-		value, err := GetConfig(db, "audiomuse_ai_core_url")
-		if err != nil && err != sql.ErrNoRows {
-			subsonicRespond(c, newSubsonicErrorResponse(0, "DB error fetching configuration."))
-			return
-		}
 		var configs []SubsonicConfiguration
-		if err == nil && value != "" {
-			configs = append(configs, SubsonicConfiguration{Name: "audiomuse_ai_core_url", Value: value})
+		for _, key := range []string{"audiomuse_ai_core_url", similarSongsConfigKey} {
+			value, err := GetConfig(db, key)
+			if err != nil && err != sql.ErrNoRows {
+				subsonicRespond(c, newSubsonicErrorResponse(0, "DB error fetching configuration."))
+				return
+			}
+			if err == nil && value != "" {
+				configs = append(configs, SubsonicConfiguration{Name: key, Value: value})
+			}
 		}
 		subsonicRespond(c, newSubsonicResponse(&SubsonicConfigurations{Configurations: configs}))
 		return

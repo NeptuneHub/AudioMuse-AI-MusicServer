@@ -78,16 +78,8 @@ export async function subsonicFetch(endpoint, params = {}) {
             return;
         }
         
-        // Attempt to parse JSON error body, otherwise throw generic
-        try {
-            const data = await res.json();
-            const subsonicResponse = data['subsonic-response'];
-            const errorMsg = subsonicResponse?.error?.message || `Server error: ${res.status}`;
-            console.error('subsonicFetch error details:', subsonicResponse?.error);
-            throw new Error(errorMsg);
-        } catch (e) {
-            throw new Error(`Server error: ${res.status} - ${res.statusText}`);
-        }
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.['subsonic-response']?.error?.message || `Server error: ${res.status} - ${res.statusText}`);
     }
     const data = await res.json();
     return data['subsonic-response'];
@@ -335,17 +327,56 @@ export async function getAudioMuseSimilarArtists(artistName, count = 10) {
     return await response.json();
 }
 
-// CLAP search functions
-export async function clapSearch(query, limit = 50) {
-    const res = await apiFetch('/api/clap/search', {
-        method: 'POST',
-        body: JSON.stringify({ query, limit })
-    });
-    if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || `Search failed: ${res.status}`);
-    }
-    return await res.json();
+const vocalParam = vocalMode => (vocalMode && vocalMode !== 'mixed' ? { vocal_mode: vocalMode } : {});
+const listOf = songs => (Array.isArray(songs) ? songs : [songs].filter(Boolean));
+
+export async function getSimilarSongs(id, count, vocalMode) {
+    const data = await subsonicFetch('getSimilarSongs.view', { id, count, ...vocalParam(vocalMode) });
+    return listOf(data.similarSongs?.song);
+}
+
+export async function getSongPath(startId, endId, vocalMode) {
+    const data = await subsonicFetch('getSongPath.view', { startId, endId, ...vocalParam(vocalMode) });
+    return listOf(data.directory?.song);
+}
+
+export async function getSonicFingerprint(vocalMode) {
+    const data = await subsonicFetch('getSonicFingerprint.view', vocalParam(vocalMode));
+    return listOf(data.directory?.song);
+}
+
+async function readAnswer(res) {
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Search failed: ${res.status}`);
+    return data;
+}
+
+async function textSearch(path, search) {
+    return readAnswer(await apiFetch(path, { method: 'POST', body: JSON.stringify({ limit: 50, ...search }) }));
+}
+
+export function clapSearch(query, { vocalMode, steering = [] } = {}) {
+    return textSearch('/api/clap/search', { query, ...vocalParam(vocalMode), ...(steering.length ? { steering } : {}) });
+}
+
+export function semanticSearch(query) {
+    return textSearch('/api/semantic-search', { query });
+}
+
+export function lyricsThemeSearch(targets) {
+    return textSearch('/api/lyrics/search/axes', { targets });
+}
+
+export async function getLyricsThemes() {
+    const { axes = {} } = await readAnswer(await apiFetch('/api/lyrics/axes'));
+    if (!Object.keys(axes).length) throw new Error('Lyrics search is not available in AudioMuse-AI.');
+    return axes;
+}
+
+export async function getSearchConcepts() {
+    const { available, categories, alpha_steps: steps, default_alpha: start = 3, max_terms: max = 10 } = await readAnswer(await apiFetch('/api/clap/concepts'));
+    if (!available || !categories?.length || !steps?.length) return null;
+    return { categories, steps, max, start: steps.includes(start) ? start : steps[0] };
 }
 
 export async function getClapTopQueries() {
@@ -357,27 +388,12 @@ export async function getClapTopQueries() {
     return await res.json();
 }
 
-// Semantic search function
-export async function semanticSearch(query, limit = 50) {
-    const res = await apiFetch('/api/semantic-search', {
-        method: 'POST',
-        body: JSON.stringify({ query, limit })
-    });
-    if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || `Semantic search failed: ${res.status}`);
-    }
-    return await res.json();
-}
-
-export async function searchByRecording(clip, count, signal) {
+export async function searchByRecording(clip, count, signal, vocalMode) {
     const form = new FormData();
     form.append('clip', clip, clip.name);
     form.append('n_results', String(count));
-    const res = await apiFetch('/api/v1/recording/search', { method: 'POST', body: form, signal });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Search failed: ${res.status}`);
-    return data;
+    const query = new URLSearchParams(vocalParam(vocalMode)).toString();
+    return readAnswer(await apiFetch(`/api/v1/recording/search${query && `?${query}`}`, { method: 'POST', body: form, signal }));
 }
 
 export async function warmRecordingSearch() {

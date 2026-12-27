@@ -362,14 +362,12 @@ type SubsonicLibraryPath struct {
 // --- OpenSubsonic Extension Structs ---
 
 type OpenSubsonicExtension struct {
-	Name     string `json:"name" xml:"name,attr"`
-	Versions []int  `json:"versions" xml:"versions>version"`
+	XMLName  xml.Name `xml:"openSubsonicExtensions" json:"-"`
+	Name     string   `json:"name" xml:"name,attr"`
+	Versions []int    `json:"versions" xml:"versions"`
 }
 
-type OpenSubsonicExtensions struct {
-	XMLName    xml.Name                `xml:"openSubsonicExtensions" json:"-"`
-	Extensions []OpenSubsonicExtension `xml:"extension" json:"extension"`
-}
+type OpenSubsonicExtensions []OpenSubsonicExtension
 
 type ApiKeyResponse struct {
 	XMLName xml.Name `xml:"apiKey" json:"-"`
@@ -515,6 +513,11 @@ type SubsonicTopSongs struct {
 }
 
 type SubsonicSimilarSongs struct {
+	XMLName xml.Name       `xml:"similarSongs" json:"-"`
+	Songs   []SubsonicSong `xml:"song" json:"song"`
+}
+
+type SubsonicSimilarSongs2 struct {
 	XMLName xml.Name       `xml:"similarSongs2" json:"-"`
 	Songs   []SubsonicSong `xml:"song" json:"song"`
 }

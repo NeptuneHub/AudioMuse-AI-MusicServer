@@ -64,21 +64,23 @@ After both of this point done, you can start the Sonic Analysis directly from th
 * Sonic Fingerprint
 * Music Map
 * Song Alchemy
-* Text Search
+* Text Search, where you can add or remove concepts (more "techno", less "vocals") and search the lyrics by meaning, theme or setting
 * Search by Recording (the browser microphone needs HTTPS, uploading a clip works everywhere)
 * Smart Fade
 
-**IMPORTANT:** This is a Open Subsonic API compliant server, so you need to configure AudioMuse-AI with the **navidrome** deployment, setting url, user and password correctly.
+The Instrumental filter (mixed, only instrumental or no instrumental songs) works in the map, radio, similar songs, song path, text search, search by recording and Sonic Fingerprint.
+
+Open Subsonic apps can use AudioMuse-AI too: instant mix (`getSimilarSongs` and `getSimilarSongs2`) uses the search chosen in the admin tab, and the `sonicSimilarity` extension gives similar songs and song paths.
+
+**IMPORTANT:** This is a Open Subsonic API compliant server, so you need to configure AudioMuse-AI with the **navidrome** deployment, setting url, user and password correctly. Use the user and password of this server and not an API key: with an API key the Sonic Fingerprint of every user is made from the songs played by the owner of the key.
 
 # Developer
 This is instruction to run both backend and frontned on your developing environment
 
 ## Compile and run backend
-Going in /music-server-backend/
+Going in /music-server-backend/ with Go 1.26 or newer
 
 ```
-go mod init music-server-backend
-go mod tidy
 CGO_ENABLED=1 go build -tags fts5 -o music-server
 ./music-server
 ```
@@ -203,10 +205,10 @@ API actually exposed:
 ```
 
 ## Compile and run frontend
-Goining /music-server-frontend/
+Goining /music-server-frontend/ with Node.js 20.19, 22.13, 24 or newer
 
 ```
-npm install
+npm ci
 npm start
 ```
 

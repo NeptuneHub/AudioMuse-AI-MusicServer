@@ -2,12 +2,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"log"
-	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -35,66 +31,24 @@ func getSongsByIDs(ids []string) ([]SubsonicSong, error) {
 }
 
 func subsonicGetSimilarSongs(c *gin.Context) {
-	// Allow all authenticated users to request similar songs (Instant Mix).
-	_ = c.MustGet("user").(User)
-
-	songId := c.Query("id")
-	count, err := strconv.Atoi(c.DefaultQuery("count", "20"))
-	if err != nil || count < 1 {
-		count = 20
-	}
-	count = min(count, 500)
-
-	if songId == "" {
-		subsonicRespond(c, newSubsonicErrorResponse(10, "Parameter 'id' is required."))
+	seed, ok := wantedSeed(c)
+	if !ok {
 		return
 	}
-
-	engine, err := similarSongsEngine(db)
+	matches, err := findSimilarSongs(c.Request.Context(), seed, wantedCount(c, 20), instrumentalFilter(c.Query("vocal_mode")))
 	if err != nil {
-		log.Printf("Error reading the similar songs setting: %v", err)
-	}
-	body, statusCode, err := audioMuseClient.GetSimilarSongs(c.Request.Context(), engine, songId, count)
-	if err == ErrAudioMuse401 {
-		subsonicRespond(c, newSubsonicErrorResponse(0, "AudioMuse-AI authentication failed."))
+		subsonicRespond(c, newSubsonicErrorResponse(0, err.Error()))
 		return
 	}
-	if err != nil {
-		log.Printf("Error calling AudioMuse-AI for similar tracks: %v", err)
-		subsonicRespond(c, newSubsonicErrorResponse(0, "Failed to connect to AudioMuse-AI Core service."))
-		return
-	}
-
-	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI %s similar songs returned non-OK status: %d - %s", engine, statusCode, string(body))
-		subsonicRespond(c, newSubsonicErrorResponse(0, coreErrorText(body, statusCode)))
-		return
-	}
-
-	songIDs, err := parseSimilarSongIDs(body, songId, count)
-	if err != nil {
-		subsonicRespond(c, newSubsonicErrorResponse(0, "Failed to parse similar tracks from AudioMuse-AI Core."))
-		return
-	}
-
-	songs, err := getSongsByIDs(songIDs)
+	songs, err := getSongsByIDs(matchIDs(matches))
 	if err != nil {
 		subsonicRespond(c, newSubsonicErrorResponse(0, "Database error fetching song details."))
 		return
 	}
-
-	response := newSubsonicResponse(&SubsonicDirectory{
-		Name:      "Similar Songs",
-		SongCount: len(songs),
-		Songs:     songs,
-	})
-	subsonicRespond(c, response)
+	subsonicRespond(c, newSubsonicResponse(&SubsonicSimilarSongs{Songs: songs}))
 }
 
 func subsonicGetSongPath(c *gin.Context) {
-	// Allow all authenticated users to request a song path.
-	_ = c.MustGet("user").(User)
-
 	startId := c.Query("startId")
 	endId := c.Query("endId")
 
@@ -103,39 +57,12 @@ func subsonicGetSongPath(c *gin.Context) {
 		return
 	}
 
-	body, statusCode, err := audioMuseClient.GetSongPath(c.Request.Context(), startId, endId)
-	if err == ErrAudioMuse401 {
-		subsonicRespond(c, newSubsonicErrorResponse(0, "AudioMuse-AI authentication failed."))
-		return
-	}
+	matches, err := findSongPath(c.Request.Context(), startId, endId, 0, instrumentalFilter(c.Query("vocal_mode")))
 	if err != nil {
-		log.Printf("Error calling AudioMuse-AI for song path: %v", err)
-		subsonicRespond(c, newSubsonicErrorResponse(0, "Failed to connect to AudioMuse-AI Core service."))
+		subsonicRespond(c, newSubsonicErrorResponse(0, err.Error()))
 		return
 	}
-
-	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI returned non-OK status for pathfinding: %d - %s", statusCode, string(body))
-		subsonicRespond(c, newSubsonicErrorResponse(0, fmt.Sprintf("AudioMuse-AI Core error: %s", string(body))))
-		return
-	}
-
-	var pathResponse struct {
-		Path []struct {
-			ItemID string `json:"item_id"`
-		} `json:"path"`
-	}
-	if err := json.Unmarshal(body, &pathResponse); err != nil {
-		subsonicRespond(c, newSubsonicErrorResponse(0, "Failed to parse song path from AudioMuse-AI Core."))
-		return
-	}
-
-	var songIDs []string
-	for _, track := range pathResponse.Path {
-		songIDs = append(songIDs, track.ItemID)
-	}
-
-	songs, err := getSongsByIDs(songIDs)
+	songs, err := getSongsByIDs(matchIDs(matches))
 	if err != nil {
 		subsonicRespond(c, newSubsonicErrorResponse(0, "Database error fetching song details for path."))
 		return
@@ -150,27 +77,22 @@ func subsonicGetSongPath(c *gin.Context) {
 }
 
 func subsonicGetSonicFingerprint(c *gin.Context) {
-	// Allow authenticated users to request sonic fingerprinting (heavy ops like clustering remain admin-only).
-	_ = c.MustGet("user").(User)
+	user := c.MustGet("user").(User)
 
-	body, statusCode, err := audioMuseClient.GetSonicFingerprint(c.Request.Context())
-	if err == ErrAudioMuse401 {
-		subsonicRespond(c, newSubsonicErrorResponse(0, "AudioMuse-AI authentication failed."))
-		return
-	}
+	password, takeBack, err := lendCoreLogin(user)
 	if err != nil {
-		log.Printf("Error calling AudioMuse-AI for sonic fingerprint: %v", err)
-		subsonicRespond(c, newSubsonicErrorResponse(0, "Failed to connect to AudioMuse-AI Core service."))
+		log.Printf("Error preparing the sonic fingerprint login: %v", err)
+		subsonicRespond(c, newSubsonicErrorResponse(0, "Could not prepare the Sonic Fingerprint."))
+		return
+	}
+	defer takeBack()
+
+	body, err := checkCoreAnswer(audioMuseClient.GetSonicFingerprint(c.Request.Context(), user.Username, password, instrumentalFilter(c.Query("vocal_mode"))))
+	if err != nil {
+		subsonicRespond(c, newSubsonicErrorResponse(0, err.Error()))
 		return
 	}
 
-	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI returned non-OK status: %d - %s", statusCode, string(body))
-		subsonicRespond(c, newSubsonicErrorResponse(0, fmt.Sprintf("AudioMuse-AI Core error: %s", string(body))))
-		return
-	}
-
-	// The python response is a JSON array of objects with "item_id".
 	var fingerprintTracks []struct {
 		ItemID string `json:"item_id"`
 	}
@@ -196,207 +118,4 @@ func subsonicGetSonicFingerprint(c *gin.Context) {
 		Songs:     songs,
 	})
 	subsonicRespond(c, response)
-}
-
-// clapSearchHandler handles CLAP-based text search for songs.
-func clapSearchHandler(c *gin.Context) {
-	// Allow all authenticated users to search via CLAP.
-	// JWT auth sets username in context
-	_ = c.MustGet("username").(string)
-
-	var requestBody struct {
-		Query string `json:"query"`
-		Limit int    `json:"limit"`
-	}
-
-	if err := c.ShouldBindJSON(&requestBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-		return
-	}
-
-	if requestBody.Query == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Query parameter is required"})
-		return
-	}
-
-	if requestBody.Limit == 0 {
-		requestBody.Limit = 50
-	}
-
-	// Prepare the request to the AudioMuse-AI Core
-	reqBody := map[string]interface{}{
-		"query": requestBody.Query,
-		"limit": requestBody.Limit,
-	}
-	reqJSON, _ := json.Marshal(reqBody)
-
-	respBody, statusCode, err := audioMuseClient.ClapSearch(c.Request.Context(), bytes.NewReader(reqJSON))
-	if err == ErrAudioMuse401 {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AudioMuse-AI authentication failed. Please configure API token in Admin settings."})
-		return
-	}
-	if err != nil {
-		log.Printf("Error calling AudioMuse-AI for CLAP search: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to connect to AudioMuse-AI Core service"})
-		return
-	}
-
-	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI returned non-OK status for CLAP search: %d - %s", statusCode, string(respBody))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("AudioMuse-AI Core error: %s", string(respBody))})
-		return
-	}
-
-	var clapResponse struct {
-		Query   string `json:"query"`
-		Count   int    `json:"count"`
-		Results []struct {
-			ItemID     string  `json:"item_id"`
-			Title      string  `json:"title"`
-			Author     string  `json:"author"`
-			Similarity float64 `json:"similarity"`
-		} `json:"results"`
-	}
-
-	if err := json.Unmarshal(respBody, &clapResponse); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse CLAP search results"})
-		return
-	}
-
-	// Extract song IDs and fetch full song details
-	var songIDs []string
-	for _, result := range clapResponse.Results {
-		songIDs = append(songIDs, result.ItemID)
-	}
-
-	songs, err := getSongsByIDs(songIDs)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error fetching song details"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"query": clapResponse.Query,
-		"count": clapResponse.Count,
-		"songs": songs,
-	})
-}
-
-// clapTopQueriesHandler retrieves the top CLAP queries.
-func clapTopQueriesHandler(c *gin.Context) {
-	// Allow all authenticated users to view top queries.
-	// JWT auth sets username in context
-	_ = c.MustGet("username").(string)
-
-	body, statusCode, err := audioMuseClient.ClapTopQueries(c.Request.Context())
-	if err == ErrAudioMuse401 {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AudioMuse-AI authentication failed. Please configure API token in Admin settings."})
-		return
-	}
-	if err != nil {
-		log.Printf("Error calling AudioMuse-AI for CLAP top queries: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to connect to AudioMuse-AI Core service"})
-		return
-	}
-
-	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI returned non-OK status for CLAP top queries: %d - %s", statusCode, string(body))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("AudioMuse-AI Core error: %s", string(body))})
-		return
-	}
-
-	var topQueriesResponse struct {
-		Queries []string `json:"queries"`
-		Ready   bool     `json:"ready"`
-	}
-
-	if err := json.Unmarshal(body, &topQueriesResponse); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse CLAP top queries"})
-		return
-	}
-
-	c.JSON(http.StatusOK, topQueriesResponse)
-}
-
-// semanticSearchHandler handles semantic text search for songs.
-func semanticSearchHandler(c *gin.Context) {
-	// Allow all authenticated users to search via semantic search.
-	_ = c.MustGet("username").(string)
-
-	var requestBody struct {
-		Query string `json:"query"`
-		Limit int    `json:"limit"`
-	}
-
-	if err := c.ShouldBindJSON(&requestBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-		return
-	}
-
-	if requestBody.Query == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Query parameter is required"})
-		return
-	}
-
-	if requestBody.Limit == 0 {
-		requestBody.Limit = 50
-	}
-
-	// Prepare the request to the AudioMuse-AI Core
-	reqBody := map[string]interface{}{
-		"query": requestBody.Query,
-		"limit": requestBody.Limit,
-	}
-	reqJSON, _ := json.Marshal(reqBody)
-
-	respBody, statusCode, err := audioMuseClient.SemanticSearch(c.Request.Context(), bytes.NewReader(reqJSON))
-	if err == ErrAudioMuse401 {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AudioMuse-AI authentication failed. Please configure API token in Admin settings."})
-		return
-	}
-	if err != nil {
-		log.Printf("Error calling AudioMuse-AI for semantic search: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to connect to AudioMuse-AI Core service"})
-		return
-	}
-
-	if statusCode != http.StatusOK {
-		log.Printf("AudioMuse-AI returned non-OK status for semantic search: %d - %s", statusCode, string(respBody))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("AudioMuse-AI Core error: %s", string(respBody))})
-		return
-	}
-
-	var semanticResponse struct {
-		Query   string `json:"query"`
-		Count   int    `json:"count"`
-		Results []struct {
-			ItemID          string  `json:"item_id"`
-			Title           string  `json:"title"`
-			Author          string  `json:"author"`
-			SimilarityScore float64 `json:"similarity_score"`
-		} `json:"results"`
-	}
-
-	if err := json.Unmarshal(respBody, &semanticResponse); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse semantic search results"})
-		return
-	}
-
-	// Extract song IDs and fetch full song details
-	var songIDs []string
-	for _, result := range semanticResponse.Results {
-		songIDs = append(songIDs, result.ItemID)
-	}
-
-	songs, err := getSongsByIDs(songIDs)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error fetching song details"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"query": semanticResponse.Query,
-		"count": semanticResponse.Count,
-		"songs": songs,
-	})
 }

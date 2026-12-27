@@ -1,7 +1,7 @@
 import { apiFetch } from '../api'
 import { linkQueue, orderSmartFadeQueue, requestTransition } from './smartFade'
 
-jest.mock('../api', () => ({ apiFetch: jest.fn() }))
+vi.mock('../api', () => ({ apiFetch: vi.fn() }))
 
 test('SmartFade reorders upcoming songs without losing repeated or unanalysed entries', async () => {
     const first = { id: 'a', title: 'Current track' }

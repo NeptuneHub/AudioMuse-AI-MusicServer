@@ -14,8 +14,8 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v4
       with:
-        # Use Go 1.25 to match module's go directive (go 1.25.5)
-        go-version: '1.25.5'
+        # Same Go release as the Dockerfile
+        go-version: '1.27.x'
 
     - name: Install system dependencies
       run: |

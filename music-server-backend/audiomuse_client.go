@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -202,15 +205,15 @@ func (cl *AudioMuseClient) Get(ctx context.Context, path string, queryParams url
 // Post performs a POST request with the given body.
 // Returns (body, statusCode, error). On 401 from AudioMuse-AI, returns ErrAudioMuse401.
 func (cl *AudioMuseClient) Post(ctx context.Context, path string, body io.Reader) ([]byte, int, error) {
-	return cl.post(ctx, cl.httpClient, path, "", -1, body)
+	return cl.post(ctx, cl.httpClient, path, nil, "", -1, body)
 }
 
-func (cl *AudioMuseClient) PostUpload(ctx context.Context, path, contentType string, length int64, body io.Reader) ([]byte, int, error) {
-	return cl.post(ctx, cl.uploadClient, path, contentType, length, body)
+func (cl *AudioMuseClient) PostUpload(ctx context.Context, path string, queryParams url.Values, contentType string, length int64, body io.Reader) ([]byte, int, error) {
+	return cl.post(ctx, cl.uploadClient, path, queryParams, contentType, length, body)
 }
 
-func (cl *AudioMuseClient) post(ctx context.Context, client *http.Client, path, contentType string, length int64, body io.Reader) ([]byte, int, error) {
-	fullURL, err := cl.requestURL(path, nil)
+func (cl *AudioMuseClient) post(ctx context.Context, client *http.Client, path string, queryParams url.Values, contentType string, length int64, body io.Reader) ([]byte, int, error) {
+	fullURL, err := cl.requestURL(path, queryParams)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to resolve AudioMuse-AI base URL: %v", err)
 	}
@@ -322,27 +325,31 @@ func (cl *AudioMuseClient) ProxyGin(c *gin.Context, method, path string, respons
 }
 
 // GetSongPath finds a path between two songs.
-func (cl *AudioMuseClient) GetSongPath(ctx context.Context, startSongID, endSongID string) ([]byte, int, error) {
+func (cl *AudioMuseClient) GetSongPath(ctx context.Context, startSongID, endSongID string, maxSongs int, vocalMode string) ([]byte, int, error) {
 	params := url.Values{
 		"start_song_id": []string{startSongID},
 		"end_song_id":   []string{endSongID},
+	}
+	if maxSongs > 0 {
+		params.Set("max_steps", strconv.Itoa(maxSongs))
+	}
+	if vocalMode != "" {
+		params.Set("vocal_mode", vocalMode)
 	}
 	return cl.Get(ctx, "/api/find_path", params)
 }
 
 // GetSonicFingerprint generates a sonic fingerprint.
-func (cl *AudioMuseClient) GetSonicFingerprint(ctx context.Context) ([]byte, int, error) {
-	return cl.Get(ctx, "/api/sonic_fingerprint/generate", nil)
-}
-
-// ClapSearch performs a CLAP-based text search for songs.
-func (cl *AudioMuseClient) ClapSearch(ctx context.Context, body io.Reader) ([]byte, int, error) {
-	return cl.Post(ctx, "/api/clap/search", body)
-}
-
-// ClapTopQueries retrieves the top CLAP queries.
-func (cl *AudioMuseClient) ClapTopQueries(ctx context.Context) ([]byte, int, error) {
-	return cl.Get(ctx, "/api/clap/top_queries", nil)
+func (cl *AudioMuseClient) GetSonicFingerprint(ctx context.Context, username, password, vocalMode string) ([]byte, int, error) {
+	request := map[string]string{"navidrome_user": username, "navidrome_password": password}
+	if vocalMode != "" {
+		request["vocal_mode"] = vocalMode
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return nil, 0, err
+	}
+	return cl.Post(ctx, "/api/sonic_fingerprint/generate", bytes.NewReader(payload))
 }
 
 // GetVoyagerSearchTracks searches tracks for the map UI's autocomplete.
@@ -389,9 +396,4 @@ func (cl *AudioMuseClient) GetAnalysisStatus(ctx context.Context) ([]byte, int, 
 // StartClustering initiates a clustering operation.
 func (cl *AudioMuseClient) StartClustering(ctx context.Context) ([]byte, int, error) {
 	return cl.Post(ctx, "/api/clustering/start", nil)
-}
-
-// SemanticSearch performs a semantic text search for songs.
-func (cl *AudioMuseClient) SemanticSearch(ctx context.Context, body io.Reader) ([]byte, int, error) {
-	return cl.Post(ctx, "/api/lyrics/search/text", body)
 }

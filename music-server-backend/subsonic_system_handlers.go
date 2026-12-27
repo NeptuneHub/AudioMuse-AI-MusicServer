@@ -19,11 +19,10 @@ func subsonicPing(c *gin.Context) {
 }
 
 func subsonicGetOpenSubsonicExtensions(c *gin.Context) {
-	extensions := []OpenSubsonicExtension{
+	response := newSubsonicResponse(OpenSubsonicExtensions{
 		{Name: "apiKeyAuthentication", Versions: []int{1}},
-		// Add other supported extensions here
-	}
-	response := newSubsonicResponse(&OpenSubsonicExtensions{Extensions: extensions})
+		{Name: "sonicSimilarity", Versions: []int{1}},
+	})
 	response.OpenSubsonic = true
 	subsonicRespond(c, response)
 }

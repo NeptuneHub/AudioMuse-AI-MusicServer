@@ -58,40 +58,32 @@ func subsonicGetTopSongs(c *gin.Context) {
 
 // subsonicGetSimilarSongs2 returns songs similar to a given song (based on artist and genre)
 func subsonicGetSimilarSongs2(c *gin.Context) {
-	_ = c.MustGet("user") // Auth is handled by middleware
-
-	songID := c.Query("id")
-	if songID == "" {
-		subsonicRespond(c, newSubsonicErrorResponse(10, "Required parameter id is missing."))
+	seed, ok := wantedSeed(c)
+	if !ok {
 		return
 	}
+	count := wantedCount(c, 50)
 
-	count, _ := strconv.Atoi(c.DefaultQuery("count", "50"))
-	if count > 500 {
-		count = 500
+	songs := []SubsonicSong{}
+	matches, err := findSimilarSongs(c.Request.Context(), seed, count, "")
+	if err == nil {
+		songs, err = getSongsByIDs(matchIDs(matches))
+	}
+	if err != nil || len(songs) == 0 {
+		log.Printf("getSimilarSongs2 uses the artist and genre of %s, AudioMuse-AI gave no songs: %v", seed, err)
+		results, err := QuerySimilarSongs(db, seed, count)
+		if err != nil {
+			log.Printf("Error querying similar songs: %v", err)
+			subsonicRespond(c, newSubsonicErrorResponse(0, "Database error fetching song details."))
+			return
+		}
+		songs = make([]SubsonicSong, 0, len(results))
+		for _, result := range results {
+			songs = append(songs, buildSubsonicSong(result))
+		}
 	}
 
-	log.Printf("getSimilarSongs2 called for song ID: %s, count: %d", songID, count)
-
-	results, err := QuerySimilarSongs(db, songID, count)
-	if err != nil {
-		log.Printf("Error querying similar songs: %v", err)
-		subsonicRespond(c, newSubsonicErrorResponse(70, "Song not found or database error."))
-		return
-	}
-
-	var songs []SubsonicSong
-	for _, result := range results {
-		songs = append(songs, buildSubsonicSong(result))
-	}
-
-	// Ensure songs is never nil for JSON marshaling
-	if songs == nil {
-		songs = []SubsonicSong{}
-	}
-
-	response := newSubsonicResponse(&SubsonicSimilarSongs{Songs: songs})
-	subsonicRespond(c, response)
+	subsonicRespond(c, newSubsonicResponse(&SubsonicSimilarSongs2{Songs: songs}))
 }
 
 // subsonicDownload downloads a song or creates a zip archive of an album

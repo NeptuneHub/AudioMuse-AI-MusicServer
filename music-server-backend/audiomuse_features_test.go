@@ -64,10 +64,20 @@ func startFakeCore(t *testing.T, answer http.HandlerFunc) (*gin.Engine, *[]coreC
 		c.Set("username", "listener")
 	})
 	router.GET("/similar", subsonicGetSimilarSongs)
+	router.GET("/similar2", subsonicGetSimilarSongs2)
+	router.GET("/sonic/similar", subsonicGetSonicSimilarTracks)
+	router.GET("/sonic/path", subsonicFindSonicPath)
+	router.GET("/path", subsonicGetSongPath)
+	router.GET("/fingerprint", subsonicGetSonicFingerprint)
+	router.GET("/extensions", subsonicGetOpenSubsonicExtensions)
+	router.POST("/clap", clapSearchHandler)
+	router.POST("/semantic", semanticSearchHandler)
+	router.POST("/themes", lyricsThemeSearchHandler)
 	router.GET("/api/map", MapHandler)
 	router.GET("/api/map/path", MapPathHandler)
 	router.GET("/smart-fade", smartFadeAvailability)
 	router.POST("/smart-fade/order", smartFadeOrder)
+	router.GET("/configuration", subsonicGetConfiguration)
 	router.GET("/servers", coreServersHandler)
 	router.POST("/recording", recordingSearchHandler)
 	router.POST("/api/alchemy", AlchemyHandler)
@@ -99,10 +109,13 @@ func similarIDs(t *testing.T, response *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var answer struct {
 		Response struct {
-			Status    string `json:"status"`
-			Directory struct {
+			Status  string `json:"status"`
+			Similar struct {
 				Songs []SubsonicSong `json:"song"`
-			} `json:"directory"`
+			} `json:"similarSongs"`
+			Similar2 struct {
+				Songs []SubsonicSong `json:"song"`
+			} `json:"similarSongs2"`
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
@@ -115,7 +128,7 @@ func similarIDs(t *testing.T, response *httptest.ResponseRecorder) []string {
 		return []string{"error: " + answer.Response.Error.Message}
 	}
 	ids := []string{}
-	for _, song := range answer.Response.Directory.Songs {
+	for _, song := range append(answer.Response.Similar.Songs, answer.Response.Similar2.Songs...) {
 		ids = append(ids, song.ID)
 	}
 	return ids
@@ -383,5 +396,16 @@ func TestRadioKeepsItsItemsAndVocalMode(t *testing.T) {
 	}
 	if response := send(router, "PUT", "/api/radios/1", station("Taken", seeds, "")); response.Code != http.StatusNotFound {
 		t.Fatalf("another user's station answered %d", response.Code)
+	}
+}
+
+func TestListenersReadOnlyTheSettingsOfTheWebPage(t *testing.T) {
+	router, _ := startFakeCore(t, func(w http.ResponseWriter, r *http.Request) {})
+	setConfig(t, "audiomuse_ai_core_url", "http://core")
+	setConfig(t, similarSongsConfigKey, "semgrove")
+	setConfig(t, "audiomuse_ai_api_token", "hidden")
+	body := send(router, "GET", "/configuration?f=json", "").Body.String()
+	if !strings.Contains(body, "http://core") || !strings.Contains(body, "semgrove") || strings.Contains(body, "hidden") {
+		t.Fatalf("unexpected settings: %s", body)
 	}
 }

@@ -2,7 +2,7 @@ import { requestPiece, requestTransition } from './smartFade'
 import { createSmartFadePlayer, crossfadeCurves } from './smartFadePlayer'
 import { travelled, warpPiece } from './warp'
 
-jest.mock('./smartFade', () => ({ requestPiece: jest.fn(), requestTransition: jest.fn() }))
+vi.mock('./smartFade', () => ({ requestPiece: vi.fn(), requestTransition: vi.fn() }))
 
 const RATE = 1000
 
@@ -12,8 +12,8 @@ function makeBuffer(channels, length) {
 }
 
 function fakeContext() {
-    const param = () => ({ value: 1, setValueCurveAtTime: jest.fn(), setValueAtTime: jest.fn(), setTargetAtTime: jest.fn() })
-    const node = extra => ({ connect: jest.fn(), disconnect: jest.fn(), ...extra })
+    const param = () => ({ value: 1, setValueCurveAtTime: vi.fn(), setValueAtTime: vi.fn(), setTargetAtTime: vi.fn() })
+    const node = extra => ({ connect: vi.fn(), disconnect: vi.fn(), ...extra })
     const context = {
         sampleRate: RATE, state: 'running', destination: node(), sources: [], clock: 0, since: Date.now(),
         get currentTime() { return context.clock + (context.state === 'running' ? (Date.now() - context.since) / 1000 : 0) },
@@ -27,7 +27,7 @@ function fakeContext() {
         createBiquadFilter: () => node({ gain: param(), frequency: param(), Q: param() }),
         createBuffer: makeBuffer,
         createBufferSource: () => {
-            const source = node({ playbackRate: param(), start: jest.fn(), stop: jest.fn() })
+            const source = node({ playbackRate: param(), start: vi.fn(), stop: vi.fn() })
             context.sources.push(source)
             return source
         },
@@ -38,7 +38,7 @@ function fakeContext() {
 
 async function pass(seconds) {
     for (let i = 0; i < seconds * 10; i++) {
-        jest.advanceTimersByTime(100)
+        vi.advanceTimersByTime(100)
         for (let turn = 0; turn < 12; turn++) await Promise.resolve()
     }
 }
@@ -51,7 +51,7 @@ describe('SmartFade player', () => {
     let context
 
     beforeEach(() => {
-        jest.useFakeTimers()
+        vi.useFakeTimers()
         requestPiece.mockImplementation(async (id, start, seconds) => ({ length: 60, data: Math.min(seconds, 60 - start) }))
         requestTransition.mockResolvedValue(null)
         events = { updates: [], advanced: [], ended: 0, errors: [] }
@@ -66,7 +66,7 @@ describe('SmartFade player', () => {
 
     afterEach(() => {
         player.dispose()
-        jest.useRealTimers()
+        vi.useRealTimers()
     })
 
     const last = () => events.updates[events.updates.length - 1]

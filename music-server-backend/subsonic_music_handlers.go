@@ -20,7 +20,6 @@ import (
 	"unicode"
 
 	"github.com/dhowden/tag"
-	"github.com/disintegration/imaging"
 	"github.com/gin-gonic/gin"
 )
 
@@ -1040,6 +1039,7 @@ func fetchAlbumList(c *gin.Context) (resultAlbums []SubsonicAlbum, ok bool) {
 	log.Printf("getAlbumList2: type=%s, size=%d, offset=%d, genre=%s", listType, size, offset, genreParam)
 
 	// Read from the derived albums table (display artist + counts precomputed).
+	from := "albums"
 	where := []string{}
 	var args []interface{}
 	if genreParam != "" {
@@ -1056,10 +1056,19 @@ func fetchAlbumList(c *gin.Context) (resultAlbums []SubsonicAlbum, ok bool) {
 		orderByClause = "ORDER BY name COLLATE NOCASE"
 	case "newest":
 		orderByClause = "ORDER BY max_date_added DESC, artist, name"
-	case "recent":
-		orderByClause = "ORDER BY max_last_played DESC, artist, name"
-	case "frequent":
-		orderByClause = "ORDER BY total_play_count DESC, artist, name"
+	case "recent", "frequent":
+		heard, heardArgs, err := heardAlbumsQuery(db, c.MustGet("user").(User).ID)
+		if err != nil {
+			log.Printf("Error reading the listening history: %v", err)
+			subsonicRespond(c, newSubsonicErrorResponse(0, "Database error querying albums."))
+			return nil, false
+		}
+		from = "albums JOIN " + heard + " ON heard_key = group_key"
+		args = append(heardArgs, args...)
+		orderByClause = "ORDER BY heard_last DESC, artist, name"
+		if listType == "frequent" {
+			orderByClause = "ORDER BY heard_plays DESC, heard_last DESC, artist, name"
+		}
 	case "random":
 		orderByClause = "ORDER BY RANDOM()"
 	case "alphabeticalByName":
@@ -1079,7 +1088,7 @@ func fetchAlbumList(c *gin.Context) (resultAlbums []SubsonicAlbum, ok bool) {
 	var totalAlbums int
 	countArgs := make([]interface{}, len(args))
 	copy(countArgs, args)
-	if err := db.QueryRow("SELECT COUNT(*) FROM albums "+whereSQL, countArgs...).Scan(&totalAlbums); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM "+from+" "+whereSQL, countArgs...).Scan(&totalAlbums); err != nil {
 		log.Printf("Error counting albums for pagination: %v", err)
 		subsonicRespond(c, newSubsonicErrorResponse(0, "Database error querying albums."))
 		return nil, false
@@ -1090,7 +1099,7 @@ func fetchAlbumList(c *gin.Context) (resultAlbums []SubsonicAlbum, ok bool) {
 	}
 
 	query := fmt.Sprintf(`SELECT id, name, artist, artist_id, COALESCE(genre,''), song_count, total_duration, COALESCE(min_date_added,'')
-		FROM albums %s %s LIMIT ? OFFSET ?`, whereSQL, orderByClause)
+		FROM %s %s %s LIMIT ? OFFSET ?`, from, whereSQL, orderByClause)
 	args = append(args, size, offset)
 	rows, err := db.Query(query, args...)
 	if err != nil {
@@ -1243,6 +1252,9 @@ func subsonicGetAlbum(c *gin.Context) {
 		songs = append(songs, s)
 	}
 
+	if err := showOwnLastPlayed(db, user.ID, songs); err != nil {
+		log.Printf("Error reading the listening history: %v", err)
+	}
 	log.Printf("getAlbum: Returning %d songs for album '%s'", len(songs), albumName)
 
 	responseBody := &SubsonicAlbumWithSongs{
@@ -1293,9 +1305,12 @@ func subsonicGetSong(c *gin.Context) {
 		return
 	}
 
-	s := buildSubsonicSong(results[0])
+	songs := []SubsonicSong{buildSubsonicSong(results[0])}
+	if err := showOwnLastPlayed(db, user.ID, songs); err != nil {
+		log.Printf("Error reading the listening history: %v", err)
+	}
 
-	subsonicRespond(c, newSubsonicResponse(&SubsonicSongWrapper{Song: s}))
+	subsonicRespond(c, newSubsonicResponse(&SubsonicSongWrapper{Song: songs[0]}))
 }
 
 func subsonicGetRandomSongs(c *gin.Context) {
@@ -1438,44 +1453,14 @@ func resizeAndServeImage(c *gin.Context, reader io.Reader, contentType string, s
 		return
 	}
 
-	// Try to decode image (supports JPEG, PNG, GIF, TIFF, BMP)
-	img, err := imaging.Decode(bytes.NewReader(data))
+	resized, resizedType, err := resizeCover(data, contentType, size)
 	if err != nil {
 		log.Printf("[RESIZE] Unsupported image format, serving original: %v", err)
 		// Serve original image without resizing (better than 500 error!)
-		c.Header("Content-Type", contentType)
 		c.Data(http.StatusOK, contentType, data)
 		return
 	}
-
-	// Resize image
-	resizedImg := imaging.Fit(img, size, size, imaging.Lanczos)
-
-	// Determine output format
-	var format imaging.Format
-	switch contentType {
-	case "image/jpeg", "image/jpg":
-		format = imaging.JPEG
-	case "image/png":
-		format = imaging.PNG
-	case "image/gif":
-		format = imaging.GIF
-	case "image/tiff":
-		format = imaging.TIFF
-	case "image/bmp":
-		format = imaging.BMP
-	default:
-		// Unknown format - convert to JPEG
-		format = imaging.JPEG
-		contentType = "image/jpeg"
-	}
-
-	c.Header("Content-Type", contentType)
-	err = imaging.Encode(c.Writer, resizedImg, format)
-	if err != nil {
-		log.Printf("[RESIZE] Failed to encode resized image: %v", err)
-		c.Status(http.StatusInternalServerError)
-	}
+	c.Data(http.StatusOK, resizedType, resized)
 }
 
 // subsonicStar handles starring of songs, albums, and artists according to Open Subsonic API

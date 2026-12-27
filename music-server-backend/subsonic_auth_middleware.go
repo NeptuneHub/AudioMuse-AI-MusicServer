@@ -26,8 +26,8 @@ func SubsonicAuthMiddleware() gin.HandlerFunc {
 		jwtToken := c.Query("jwt") // Support JWT token in query string for <audio> elements
 		authHeader := c.GetHeader("Authorization")
 
-		log.Printf("DEBUG: Subsonic auth attempt - URL: %s, apiKey: %t, username: %s, password: %t, token: %t, salt: %t, jwt: %t, authHeader: %s",
-			c.Request.URL.Path, apiKey != "", username, password != "", token != "", salt != "", jwtToken != "", authHeader)
+		log.Printf("DEBUG: Subsonic auth attempt - URL: %s, apiKey: %t, username: %s, password: %t, token: %t, salt: %t, jwt: %t, authHeader: %t",
+			c.Request.URL.Path, apiKey != "", username, password != "", token != "", salt != "", jwtToken != "", authHeader != "")
 
 		authMethods := 0
 		if apiKey != "" {

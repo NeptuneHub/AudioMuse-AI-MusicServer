@@ -358,6 +358,9 @@ func migrateDB() error {
 		log.Printf("migrateDB: failed to create play_history index: %v", err)
 		return err
 	}
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_play_history_user_song ON play_history (user_id, song_id, played_at)`); err != nil {
+		log.Printf("migrateDB: failed to create play_history song index: %v", err)
+	}
 
 	// --- TRANSCODING_SETTINGS TABLE ---
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS transcoding_settings (

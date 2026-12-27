@@ -10,7 +10,7 @@ import AdminPanel from './AdminPanel.jsx';
 import UserSettings from './UserSettings.jsx';
 import CustomAudioPlayer from './AudioPlayer.jsx';
 import PlayQueueView from './PlayQueueView.jsx';
-import { subsonicFetch, getRadioSongs } from '../api';
+import { subsonicFetch, getRadioSongs, getSimilarSongs, getSongPath } from '../api';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { linkQueue, orderSmartFadeQueue, smartFadeConfigured, warmSmartFade } from '../playback/smartFade';
 
@@ -44,6 +44,7 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [isQueueViewOpen, setQueueViewOpen] = useState(false);
     const [audioMuseUrl, setAudioMuseUrl] = useState('');
+    const [similarSongsEngine, setSimilarSongsEngine] = useState('');
     const [selectedSongForPlaylist, setSelectedSongForPlaylist] = useState(null);
     const [mixMessage, setMixMessage] = useState('');
     const [isAudioPlaying, setIsAudioPlaying] = useState(false);
@@ -56,9 +57,13 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
     const smartFadeFailures = useRef(0);
     const smartFadeWarm = useRef(false);
     const freeQueue = useRef(null);
+    const mixRun = useRef(0);
+    const textSearch = useRef({});
     const playerRef = useRef(null);
     
     const currentView = useMemo(() => navigation[navigation.length - 1], [navigation]);
+    const viewRef = useRef(currentView);
+    viewRef.current = currentView;
     const currentSong = useMemo(() => {
         const song = playQueue.length > 0 ? playQueue[currentTrackIndex] : null;
         if (song) {
@@ -72,12 +77,11 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         try {
             const dataResponse = await subsonicFetch('getConfiguration.view', { f: 'json' });
             if (dataResponse && dataResponse.status === 'ok') {
-                const configList = dataResponse?.configurations?.configuration || [];
-                const urlConfig = Array.isArray(configList) 
-                    ? configList.find(c => c.name === 'audiomuse_ai_core_url')
-                    : (configList.name === 'audiomuse_ai_core_url' ? configList : null);
+                const configList = [].concat(dataResponse?.configurations?.configuration || []);
+                const setting = name => configList.find(c => c.name === name)?.value || '';
 
-                setAudioMuseUrl(urlConfig?.value || '');
+                setAudioMuseUrl(setting('audiomuse_ai_core_url'));
+                setSimilarSongsEngine(setting('audiomuse_ai_similar_songs'));
             }
         } catch (e) {
             console.error("Failed to fetch AudioMuse URL config", e);
@@ -174,8 +178,8 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         }
     }, [navigation]);
 
-    const handleNavigate = (newView) => {
-        setNavigation(prev => [...prev, newView]);
+    const handleNavigate = (newView, replace = false) => {
+        setNavigation(prev => [...(replace ? prev.slice(0, -1) : prev), newView]);
         setIsMenuOpen(false);
     };
     const handleBack = () => navigation.length > 1 && setNavigation(prev => prev.slice(0, -1));
@@ -343,57 +347,52 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
         }
     }, [playQueue, currentTrackIndex, originalQueue, playMode]);
 
-    const handleInstantMix = async (song) => {
-        if (!audioMuseUrl) return;
-
-        setMixMessage(`Generating Instant Mix for "${song.title}"...`);
-        setQueueViewOpen(false); // Close queue if it's open
+    const buildMix = async (message, load, replace) => {
+        const run = ++mixRun.current;
+        const view = currentView;
+        setMixMessage(message);
+        setQueueViewOpen(false);
         try {
-            const data = await subsonicFetch('getSimilarSongs.view', { id: song.id, count: 20 });
-            if (data.status === 'failed') throw new Error(data.error?.message);
-            let similarSongs = data.directory?.song || [];
-            similarSongs = Array.isArray(similarSongs) ? similarSongs : [similarSongs].filter(Boolean);
-
-            const newQueue = [song, ...similarSongs];
-            handlePlaySong(song, newQueue, { arrange: true });
-            
-            handleNavigate({
-                page: 'songs',
-                title: `Instant Mix: ${song.title}`,
-                filter: { similarToSongId: song.id, preloadedSongs: newQueue } 
-            });
+            const { songs, title, filter, arrange } = await load();
+            if (run !== mixRun.current) return;
+            if (replace && viewRef.current !== view) return setMixMessage('');
+            handlePlaySong(songs[0], songs, { arrange });
+            handleNavigate({ page: 'songs', title, filter: { ...filter, preloadedSongs: songs } }, replace);
             setMixMessage('');
         } catch (error) {
-            console.error("Failed to create Instant Mix:", error);
-            setMixMessage(error.message || 'Error creating Instant Mix.');
-            setTimeout(() => setMixMessage(''), 6000);
+            if (run !== mixRun.current) return;
+            console.error('Failed to create the mix:', error);
+            setMixMessage(error.message);
+            setTimeout(() => run === mixRun.current && setMixMessage(''), 6000);
         }
     };
 
-    const handleCreateSongPath = async (startId, endId) => {
+    const handleInstantMix = (song, vocalMode = 'mixed', replace = false) => {
         if (!audioMuseUrl) return;
-        setMixMessage(`Creating Song Path...`);
-        setQueueViewOpen(false);
-        try {
-            const data = await subsonicFetch('getSongPath.view', { startId, endId });
-            let pathSongs = data.directory?.song || [];
-            pathSongs = Array.isArray(pathSongs) ? pathSongs : [pathSongs].filter(Boolean);
+        buildMix(`Generating Instant Mix for "${song.title}"...`, async () => {
+            const similar = await getSimilarSongs(song.id, 20, vocalMode);
+            if (!similar.length && vocalMode !== 'mixed') throw new Error('No similar songs with this Instrumental filter.');
+            return {
+                songs: [song, ...similar],
+                title: `Instant Mix: ${song.title}`,
+                filter: { similarToSongId: song.id, mix: { song, vocalMode } },
+                arrange: true,
+            };
+        }, replace);
+    };
 
-            if (pathSongs.length > 0) {
-                // This function correctly replaces the entire queue and starts playing the first song.
-                handlePlaySong(pathSongs[0], pathSongs);
-                // This function navigates to the songs view with the new list preloaded.
-                handleNavigate({ page: 'songs', title: `Song Path`, filter: { preloadedSongs: pathSongs } });
-                setMixMessage('');
-            } else {
-                 setMixMessage('No path found between the selected songs.');
-                 setTimeout(() => setMixMessage(''), 3000);
-            }
-        } catch (error) {
-            console.error("Failed to create Song Path:", error);
-            setMixMessage('Error creating Song Path.');
-            setTimeout(() => setMixMessage(''), 3000);
-        }
+    const handleCreateSongPath = (startId, endId, vocalMode = 'mixed', replace = false) => {
+        if (!audioMuseUrl) return;
+        buildMix('Creating Song Path...', async () => {
+            const songs = await getSongPath(startId, endId, vocalMode);
+            if (!songs.length) throw new Error(`No path found between the selected songs${vocalMode === 'mixed' ? '' : ' with this Instrumental filter'}.`);
+            return { songs, title: 'Song Path', filter: { mix: { startId, endId, vocalMode } } };
+        }, replace);
+    };
+
+    const handleChangeMix = ({ song, startId, endId }, vocalMode) => {
+        if (song) handleInstantMix(song, vocalMode, true);
+        else handleCreateSongPath(startId, endId, vocalMode, true);
     };
 
     const handleTogglePlayPause = useCallback(() => playerRef.current?.toggle(), []);
@@ -526,9 +525,9 @@ function Dashboard({ onLogout, isAdmin, credentials }) {
 						<p className="text-accent-400 font-medium">{mixMessage}</p>
 					</div>
 				)}
-                    {currentView.page === 'songs' && <Songs credentials={credentials} filter={currentView.filter} onPlay={handlePlaySong} onTogglePlayPause={handleTogglePlayPause} onAddToQueue={handleAddToQueue} onRemoveFromQueue={handleRemoveSongById} playQueue={playQueue} currentSong={currentSong} isAudioPlaying={isAudioPlaying} onNavigate={handleNavigate} audioMuseUrl={audioMuseUrl} onInstantMix={handleInstantMix} onAddToPlaylist={setSelectedSongForPlaylist} />}
+                    {currentView.page === 'songs' && <Songs credentials={credentials} filter={currentView.filter} onPlay={handlePlaySong} onTogglePlayPause={handleTogglePlayPause} onAddToQueue={handleAddToQueue} onRemoveFromQueue={handleRemoveSongById} playQueue={playQueue} currentSong={currentSong} isAudioPlaying={isAudioPlaying} onNavigate={handleNavigate} audioMuseUrl={audioMuseUrl} onInstantMix={handleInstantMix} onChangeMix={handleChangeMix} canFilterMix={similarSongsEngine !== 'semgrove'} onAddToPlaylist={setSelectedSongForPlaylist} />}
                     {currentView.page === 'playlists' && <Playlists credentials={credentials} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-                    {currentView.page === 'text-search' && <TextSongSearch onNavigate={handleNavigate} />}
+                    {currentView.page === 'text-search' && <TextSongSearch onNavigate={handleNavigate} memory={textSearch.current} />}
                     {currentView.page === 'recording-search' && <RecordingSearch onNavigate={handleNavigate} onPlay={handlePlaySong} onAddToQueue={handleAddToQueue} onRecord={() => isAudioPlaying && handleTogglePlayPause()} />}
                     {currentView.page === 'radio' && <RadioPage onNavigate={handleNavigate} onAddToQueue={handleAddToQueue} onPlay={handlePlaySong} />}
                     {currentView.page === 'map' && <Map onNavigate={handleNavigate} onAddToQueue={handleAddToQueue} onPlay={handlePlaySong} />}

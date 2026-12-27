@@ -18,16 +18,16 @@ class Recorder {
 }
 
 beforeEach(() => {
-    jest.useFakeTimers()
-    track = { stop: jest.fn() }
-    ask = jest.fn(async () => ({ getTracks: () => [track] }))
+    vi.useFakeTimers()
+    track = { stop: vi.fn() }
+    ask = vi.fn(async () => ({ getTracks: () => [track] }))
     window.isSecureContext = true
     window.MediaRecorder = global.MediaRecorder = Recorder
     navigator.mediaDevices = { getUserMedia: ask }
     navigator.audioSession = { type: 'playback' }
 })
 
-afterEach(() => jest.useRealTimers())
+afterEach(() => vi.useRealTimers())
 
 const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve() }
 
@@ -36,7 +36,7 @@ test('a recording counts down, stops by itself and frees the microphone', async 
     const recording = recordClip(3, second => seconds.push(second), new AbortController().signal)
     await settle()
     expect(navigator.audioSession.type).toBe('play-and-record')
-    jest.advanceTimersByTime(3000)
+    vi.advanceTimersByTime(3000)
     const clip = await recording
     expect(clip.name).toBe('recording.mp4')
     expect(seconds).toEqual([3, 2, 1, 0])
